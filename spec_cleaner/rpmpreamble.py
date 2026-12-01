@@ -470,7 +470,10 @@ class RpmPreamble(Section):
 
     @staticmethod
     def _pkgname_to_brackety(
-        token: RpmRequiresToken, brackety: str, conversions: dict[str, str]
+        token: RpmRequiresToken,
+        brackety: str,
+        conversions: dict[str, str],
+        single_only: bool = False,
     ) -> RpmRequiresToken | list[RpmRequiresToken]:
         converted: list[RpmRequiresToken] = []
         # just never convert pkgconfig dependency
@@ -486,6 +489,12 @@ class RpmPreamble(Section):
         else:
             # first split the data
             convers_list = conversions[token.name].split()
+            # a single-only conversion expands just a 1:1 mapping: a
+            # package whose mapping lists several files keeps its
+            # package-name form, as the per-file form would name files
+            # the built packages do not all provide
+            if single_only and len(convers_list) > 1:
+                return token
             # then add each pkgconfig to the list
             # print pkgconf_list
             for j in convers_list:
@@ -581,7 +590,9 @@ class RpmPreamble(Section):
                 if not isinstance(converted, list) and self.perl and self.perl_package:
                     converted = self._pkgname_to_brackety(converted, 'perl', self.perl_conversions)
                 if not isinstance(converted, list) and self.tex:
-                    converted = self._pkgname_to_brackety(converted, 'tex', self.tex_conversions)
+                    converted = self._pkgname_to_brackety(
+                        converted, 'tex', self.tex_conversions, single_only=True
+                    )
                 if not isinstance(converted, list) and self.cmake:
                     converted = self._pkgname_to_brackety(
                         converted, 'cmake', self.cmake_conversions

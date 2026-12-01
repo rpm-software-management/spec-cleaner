@@ -2,12 +2,13 @@
 
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 import pytest
 
 from spec_cleaner.rpmcleaner import RpmSpecCleaner
-from spec_cleaner.rpmhelpers import GroupLine, add_group
+from spec_cleaner.rpmhelpers import GroupLine, add_group, read_tex_changes
 from spec_cleaner.rpmpreamble import RpmPreamble
 from spec_cleaner.rpmrequirestoken import RpmRequiresToken
 
@@ -18,7 +19,7 @@ def kinds(line: GroupLine) -> str:
     return ''.join(tag for tag, attr in tags if getattr(line, attr, False))
 
 
-def token_names(tokens: list[GroupLine]) -> list[str]:
+def token_names(tokens: Sequence[GroupLine]) -> list[str]:
     """Names of the parsed dependency tokens."""
     names = []
     for token in tokens:
@@ -754,6 +755,53 @@ class TestRpmPreamble:
         ]
         tokens = full('zeta alpha beta gamma', 'buildignores')
         assert token_names(tokens) == ['zeta', 'alpha', 'beta', 'gamma']
+
+    def test_tex_converts_only_single_file_mappings(self) -> None:
+        """Test that --tex expands just 1:1 mappings and keeps multi-file bundles (gh#539)."""
+        # a 1:1 mapping expands to its tex() form
+        token = RpmRequiresToken('texlive-abstyles', None, None)
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'tex', {'texlive-abstyles': 'apreambl.tex'}, single_only=True
+        )
+        assert isinstance(converted, list)
+        assert token_names(converted) == ['tex(apreambl.tex)']
+        # a multi-file bundle keeps its package-name form
+        token = RpmRequiresToken('texlive-2up', None, None)
+        assert (
+            RpmPreamble._pkgname_to_brackety(
+                token, 'tex', {'texlive-2up': '2up.sty 2up.tex'}, single_only=True
+            )
+            is token
+        )
+        # a versioned multi-file bundle keeps its relation too
+        token = RpmRequiresToken('texlive-2up', '>=', '2023')
+        kept = RpmPreamble._pkgname_to_brackety(
+            token, 'tex', {'texlive-2up': '2up.sty 2up.tex'}, single_only=True
+        )
+        assert isinstance(kept, RpmRequiresToken)
+        assert token_triples([kept]) == [('texlive-2up', '>=', '2023')]
+        # a package whose rows share no file loads no mapping and stays put
+        token = RpmRequiresToken('texlive-litetable', None, None)
+        assert (
+            RpmPreamble._pkgname_to_brackety(token, 'tex', read_tex_changes(), single_only=True)
+            is token
+        )
+        # without the single-only guard a multi-file mapping still
+        # expands, so the other brackety conversions keep their behaviour
+        token = RpmRequiresToken('texlive-2up', None, None)
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'tex', {'texlive-2up': '2up.sty 2up.tex'}
+        )
+        assert isinstance(converted, list)
+        assert token_names(converted) == ['tex(2up.sty)', 'tex(2up.tex)']
+
+    def test_tex_fix_list_keeps_multifile_bundles(self, preamble: RpmPreamble) -> None:
+        """Test that a full --tex run keeps multi-file bundles and expands 1:1 mappings."""
+        options = dict(preamble.options)
+        options['tex'] = True
+        tex_preamble = RpmPreamble(RpmSpecCleaner(options).options)
+        tokens = tex_preamble._fix_list_of_packages('texlive-2up texlive-abstyles', 'buildrequires')
+        assert token_names(tokens) == ['texlive-2up', 'tex(apreambl.tex)']
 
     def test_empty_macros_with_arg(self, preamble: RpmPreamble) -> None:
         """Test that an empty macro set parses an invocation as separate dependencies."""
