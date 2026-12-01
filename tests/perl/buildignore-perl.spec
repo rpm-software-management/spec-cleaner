@@ -1,5 +1,5 @@
 Name:           buildignore-perl
-BuildRequires:  perl(DiffHighlight)
+BuildRequires:  diff-so-fancy
 #!BuildIgnore:  diff-so-fancy
 #!BuildIgnore:  perl-base
 

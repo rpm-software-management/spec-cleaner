@@ -101,7 +101,13 @@ class Regexp:
     re_endcodeblock = re.compile(
         r'^\s*(### COMMON-([a-zA-Z0-9]+)-END ###|# MANUAL END|# /MANUAL|# (END|/)SECTION)(\s.*|)$'
     )
-    re_name = re.compile(r'^Name:\s*(\S*)', re.IGNORECASE)
+    re_name = re.compile(r'^\s*Name:\s*(\S*)', re.IGNORECASE)
+    # '-n' argument of a %package header: the subpackage name
+    re_package_n = re.compile(r'^\s*%package\b.*-n\s*(\S+)', re.IGNORECASE)
+    # a %perl_* packaging macro, braced or unbraced; the lookbehind
+    # keeps out the '%%' escape and a path segment such as a URL,
+    # which are not macro uses
+    re_perl_macro = re.compile(r'(?<![%/\w])%[{]?perl_[A-Za-z0-9_]+[}]?')
     re_version = re.compile(r'^Version:\s*(.*)', re.IGNORECASE)
     re_release = re.compile(r'^Release:\s*(\S*)', re.IGNORECASE)
     re_license = re.compile(r'^License:\s*(.*)', re.IGNORECASE)
