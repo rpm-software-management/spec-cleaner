@@ -27,7 +27,7 @@ BuildRequires:  ybuild
 Test.
 
 %prep
-%autosetup
+%autosetup -p1
 
 %build
 %configure %{?doc_opts}

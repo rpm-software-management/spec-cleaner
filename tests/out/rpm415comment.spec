@@ -24,7 +24,7 @@ License:        MIT
 %dnl this is just a comment
 
 %prep
-%autosetup
+%autosetup -p1
 
 %build
 %configure
