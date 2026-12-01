@@ -12,6 +12,7 @@ Release:        0
 Summary:        Test a block defining a macro the tags use stays above them
 License:        MIT
 URL:            https://example.org
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         %{tarname}.tar.gz
 
 %description

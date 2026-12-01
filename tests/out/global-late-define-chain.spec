@@ -7,6 +7,7 @@ Release:        0
 Summary:        Test a global using a define that reads the version stays below it
 License:        MIT
 URL:            https://example.org
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         %{tarname}.tar.gz
 Provides:       docdir(%docdir)
 

@@ -5,6 +5,7 @@ Release:        0
 Summary:        Pattern for Cockpit, a web based remote system management interface
 License:        MIT
 URL:            http://en.opensuse.org/Patterns
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source0:        %{name}.rpmlintrc
 Provides:       pattern() = cockpit
 Provides:       pattern-icon() = pattern-generic

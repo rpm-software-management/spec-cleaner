@@ -5,6 +5,7 @@ Release:        0
 Summary:        Test package
 License:        MIT
 URL:            https://example.org/patch-bare-unnumbered-comment0
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source0:        foo-%{version}.tar.gz
 #Patch0:        commented-out.patch
 Patch0:         unnumbered.patch

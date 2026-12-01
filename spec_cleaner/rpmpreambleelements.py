@@ -520,7 +520,16 @@ class RpmPreambleElements:
         if not comments:
             return kept
         line = kept[-1] if isinstance(kept, list) else kept
-        return comments + [line]
+        # the same comment above both copies is one comment, not two:
+        # a duplicate line flagged twice would otherwise print its
+        # FIXME once per copy above the single merged line
+        seen: set[str] = set()
+        unique: list[GroupItem] = []
+        for comment in comments:
+            if str(comment) not in seen:
+                seen.add(str(comment))
+                unique.append(comment)
+        return unique + [line]
 
     @staticmethod
     def _remove_duplicates(elements: list[GroupItem]) -> list[GroupItem]:

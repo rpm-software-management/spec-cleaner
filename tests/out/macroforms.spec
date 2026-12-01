@@ -3,6 +3,7 @@ Version:        1.0
 Release:        0
 Summary:        Macro form spellings
 License:        MIT
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source0:        %{name}-%{version}.tar.xz
 Source1:        extra1.txt
 Source2:        extra2.txt

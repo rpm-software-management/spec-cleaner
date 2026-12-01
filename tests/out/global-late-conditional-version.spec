@@ -10,6 +10,7 @@ Version:        1.0.1
 Summary:        Test a global stays below the Version tag of its own branch
 License:        MIT
 URL:            https://example.org
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         foo-%{version}.tar.gz
 Provides:       short(%{shortver})
 

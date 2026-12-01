@@ -10,6 +10,7 @@ Release:        0
 Summary:        Test a redefinition of a late global stays below it
 License:        MIT
 URL:            https://example.org
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         foo-%{srcver}.tar.gz
 Provides:       docver(%{docver})
 

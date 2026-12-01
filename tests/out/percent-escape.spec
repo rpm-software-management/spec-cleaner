@@ -8,6 +8,7 @@ Version:        1.0
 Release:        0
 Summary:        Test
 License:        GPL-2.0-or-later
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source0:        ipxe-%{version}.tar.gz
 
 %description

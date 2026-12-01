@@ -16,6 +16,7 @@ Release:        3%{?dist}
 Summary:        Test conditional Name, Version and Release tags
 License:        MIT
 URL:            https://example.org/
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source0:        %{name}-%{version}.tar.gz
 Requires:       libfoo = %{version}-%{release}
 Provides:       %{name}-compat = %{version}

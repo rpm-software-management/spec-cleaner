@@ -18,6 +18,7 @@ Release:        0
 Summary:        Test the bcond flag reset between conditions
 License:        MIT
 URL:            https://example.com
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         foo-%{version}.tar.gz
 %if %{with y}
 BuildRequires:  ybuild

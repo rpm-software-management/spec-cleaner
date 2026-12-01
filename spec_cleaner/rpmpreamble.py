@@ -1039,6 +1039,59 @@ class RpmPreamble(Section):
         self._add_line_value_to('url', secure_url, key='URL')
         return True
 
+    def _flag_macro_in_filename(self, value: str, tag: str) -> None:
+        """
+        Flag a macro inside a Patch:/Source: filename with a FIXME comment.
+
+        A macro in the filename (gh#537) ties the file on disk to the
+        macro's value: rpm expands the macro when it looks the file up,
+        so when Version: moves the file on disk must be renamed to match,
+        which the packaging skill forbids for patches. Only a local file
+        counts: a Patch, or a Source naming a file shipped in the package.
+        A URL source stays quiet even with a macro in its filename
+        (https://example.org/%{name}-%{version}.tar.gz): the file is
+        fetched from the URL, so nothing is renamed by hand when the
+        macro value moves, and that form is the standard Source line.
+        A macro in the directory part of a URL, or one mentioned in a
+        trailing comment, stays quiet as well, as does a macro invocation
+        with arguments (%sbt_ivy_artifact process): it names no literal
+        filename. Full mode only, like the other FIXME flags: minimal
+        mode leaves the line alone, and a FIXME already above the line
+        is not repeated, so a second run over flagged output is a no-op.
+        """
+        if self.minimal:
+            return
+        # a trailing comment is not part of the filename: a macro
+        # mentioned in it must not flag the line
+        value = self._split_trailing_comment(value)[0].strip()
+        # %{url} builds a URL: the file is fetched, so nothing is
+        # renamed by hand when the macro value moves
+        if value.split('/', 1)[0] in ('%{url}', '%url'):
+            return
+        if parse.urlparse(value).scheme:
+            return
+        # a value with whitespace names no file: it is a macro invocation
+        # with arguments (%sbt_ivy_artifact process), whose expansion,
+        # not a literal filename, locates the file
+        if any(char.isspace() for char in value):
+            return
+        # a macro in any path component flags the line: the on-disk
+        # directory must be renamed when the macro moves, not just the file
+        if not self._has_macro_invocation(value):
+            return
+        fixme = (
+            f'# FIXME: do not use a macro in the {tag}: filename;'
+            ' the file on disk must be renamed when the macro value changes'
+        )
+        # only this exact FIXME suppresses the flag: a foreign FIXME
+        # above the line must not swallow it, and one separated from
+        # the line by another comment still counts
+        if self.previous_line == fixme:
+            return
+        if fixme in self.paragraph.current_group:
+            return
+        self.paragraph.current_group.append(fixme)
+
     def _handle_source(self, line: str) -> bool:
         """Handle Source tag with pypi and https enhancements. Return True if handled."""
         match = self.reg.re_source.match(line)
@@ -1067,6 +1120,7 @@ class RpmPreamble(Section):
             source = self._fix_pypi_source(source)
             if secure_source_available:
                 source = self._make_secure_url(source, skip_availabilty_check=True)
+        self._flag_macro_in_filename(source, 'Source')
         self._add_line_value_to('source', source, key=f'Source{match.group(1)}')
         return True
 
@@ -1080,6 +1134,7 @@ class RpmPreamble(Section):
         if not number and not match.group(1) and self.options['rename_unnumbered_patch']:
             number = '0'
             self.options['rename_unnumbered_patch'] = False
+        self._flag_macro_in_filename(line.split(':', 1)[1].strip(), 'Patch')
         self._add_line_value_to(
             'patch',
             match.group(3),
