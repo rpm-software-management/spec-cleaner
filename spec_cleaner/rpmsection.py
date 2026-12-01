@@ -5,6 +5,7 @@ from typing import IO, Any
 
 from .rpmhelpers import trailing_comment_start
 from .rpmregexp import Regexp
+from .rpmshellscan import SedGrepCarry, shield_sed_grep_patterns
 
 # Short utilities and what they expand to; the bare names map to
 # themselves, the operation only strips the macro wrapper.
@@ -270,6 +271,11 @@ class Section:
         condition: A flag representing if we are in the conditional or not.
         _condition_counter: An int for counting in how many (nested) condition we currently are.
         _lua_depth: An int holding the %{ brace depth of a lua macro body left open by previous lines.
+        _sed_grep_carry: A SedGrepCarry holding the sed/grep scan state
+                         left open by a continuation line, or None: an
+                         argument walk still open, or how the line ended
+                         outside an invocation — expecting a command, or
+                         in arguments.
         shell_section: A flag indicating whether the section body is a shell script.
         headless: A flag set when the body resumes after a conditional end, without its header.
     """
@@ -291,6 +297,9 @@ class Section:
         self._condition_counter: int = 0
         # %{ brace depth of a lua macro body left open by previous lines
         self._lua_depth: int = 0
+        # sed/grep scan state left open by a line ending in a
+        # continuation backslash, or None when nothing continues
+        self._sed_grep_carry: SedGrepCarry | None = None
         # delimiter of a quoted heredoc body left open by previous lines,
         # or None when not inside one
         self._quoted_heredoc: str | None = None
@@ -850,9 +859,22 @@ class Section:
             (self.reg.re_nodejssitelib, r'%{nodejs_sitelib}\1', ('_prefix', 'nodejs_sitelib')),
             (self.reg.re_initddir, r'%{_initddir}\1', ('_initrddir', '_initddir')),
         )
+        # shield sed/grep match patterns so upstream text stays literal
+        shielded: list[str] = []
+        # skip the tokenizer unless the line can name a tool or continues one
+        trailing = len(line) - len(line.rstrip('\\'))
+        continues = trailing % 2 == 1
+        if self._sed_grep_carry is not None or 'sed' in line or 'grep' in line or continues:
+            line, self._sed_grep_carry = shield_sed_grep_patterns(
+                line, shielded, self._sed_grep_carry
+            )
+        if line.strip() and not continues:
+            self._sed_grep_carry = None
         for regexp, replacement, macros in rules:
             if self.defined_macros.isdisjoint(macros):
                 line = regexp.sub(replacement, line)
+        if shielded:
+            line = _RE_SHIELDED.sub(lambda match: shielded[int(match.group(1))], line)
 
         return line
 
