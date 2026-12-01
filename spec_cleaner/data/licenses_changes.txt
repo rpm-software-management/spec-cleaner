@@ -1,4 +1,4 @@
-# SPDX license list ddf7382, fetched 2026-11-23
+# SPDX license list 4103e93, fetched 2026-12-01
 0BSD	0BSD
 0BSD+	0BSD+
 3D-Slicer-1.0	3D-Slicer-1.0
@@ -203,6 +203,8 @@ BSD-3-Clause-acpica	BSD-3-Clause-acpica
 BSD-3-Clause-acpica+	BSD-3-Clause-acpica+
 BSD-3-Clause-flex	BSD-3-Clause-flex
 BSD-3-Clause-flex+	BSD-3-Clause-flex+
+BSD-3-Clause-pos-unchanged	BSD-3-Clause-pos-unchanged
+BSD-3-Clause-pos-unchanged+	BSD-3-Clause-pos-unchanged+
 BSD-4-Clause	BSD-4-Clause
 BSD-4-Clause	BSD4c
 BSD-4-Clause	BSD4c(or similar)
@@ -1283,6 +1285,8 @@ PADL	PADL
 PADL+	PADL+
 PDDL-1.0	PDDL-1.0
 PDDL-1.0+	PDDL-1.0+
+PDL-Japan-1.0	PDL-Japan-1.0
+PDL-Japan-1.0+	PDL-Japan-1.0+
 PHP-3.0	PHP-3.0
 PHP-3.0+	PHP-3.0+
 PHP-3.01	PHP License
