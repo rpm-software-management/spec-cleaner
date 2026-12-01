@@ -4,6 +4,7 @@ Release:        0
 Summary:        Foo
 License:        MIT
 URL:            https://example.com/foo
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         foo-%{version}.tar.gz
 BuildSystem:    autotools
 

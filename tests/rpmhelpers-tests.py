@@ -306,3 +306,9 @@ class TestRpmhelpers:
         ]
         # a plain duplicate of an already commented group
         assert rpmhelpers.sort_uniq([merged, source, extra]) == [merged, extra]
+        # a duplicate whose first copy is bare and second carries a comment:
+        # the commented copy replaces the bare one, keeping the comment
+        assert rpmhelpers.sort_uniq([source, ['# listed twice by mistake', source], extra]) == [
+            ['# listed twice by mistake', source],
+            extra,
+        ]

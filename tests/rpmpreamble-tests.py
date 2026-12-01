@@ -1100,6 +1100,126 @@ class TestRpmPreamble:
         preamble._flush_dep_continuation()
         assert [str(item) for item in preamble.paragraph.flatten_output()] == expected
 
+    # A macro inside a Patch:/Source: filename (gh#537): the flag is a
+    # FIXME comment above the line, in full mode only.
+    PATCH_FIXME = (
+        '# FIXME: do not use a macro in the Patch: filename;'
+        ' the file on disk must be renamed when the macro value changes'
+    )
+    SOURCE_FIXME = (
+        '# FIXME: do not use a macro in the Source: filename;'
+        ' the file on disk must be renamed when the macro value changes'
+    )
+
+    @staticmethod
+    def _flatten(preamble: RpmPreamble, lines: list[str]) -> list[str]:
+        for line in lines:
+            preamble.add(line)
+        return [str(item) for item in preamble.paragraph.flatten_output()]
+
+    def test_macro_in_patch_source_filename_flagged(self, preamble: RpmPreamble) -> None:
+        """Test that a macro in a Patch:/Source: filename is flagged in full mode."""
+        lines = [
+            'Patch1:         plain.patch',
+            'Patch0:         fix-%{version}.patch',
+            'Patch:          unnumbered-%{version}.patch',
+            'Source1:        plain.tar.gz',
+            'Source0:        %{name}-%{version}.tar.gz',
+            'Source2:        https://example.org/%{name}-%{version}.tar.gz',
+            'Source3:        https://example.org/%{name}/%{version}/file.tar.gz',
+        ]
+        assert self._flatten(preamble, lines) == [
+            self.SOURCE_FIXME,
+            'Source0:        %{name}-%{version}.tar.gz',
+            'Source1:        plain.tar.gz',
+            'Source2:        https://example.org/%{name}-%{version}.tar.gz',
+            'Source3:        https://example.org/%{name}/%{version}/file.tar.gz',
+            self.PATCH_FIXME,
+            'Patch0:         fix-%{version}.patch',
+            'Patch1:         plain.patch',
+            self.PATCH_FIXME,
+            'Patch:          unnumbered-%{version}.patch',
+        ]
+
+    def test_macro_in_patch_source_filename_boundaries(self, preamble: RpmPreamble) -> None:
+        """Test the filename boundary: bare macros fire, escapes and comments stay quiet."""
+        lines = [
+            'Patch0:         fix-%version.patch',
+            'Patch1:         100%%-coverage.patch',
+            'Source0:        https://example.org/foo.tar.gz # uses %{version} here',
+            'Source1:        %{name}-%{version}.tar.gz',
+            'Source2:        %sbt_ivy_artifact process',
+        ]
+        assert self._flatten(preamble, lines) == [
+            'Source0:        https://example.org/foo.tar.gz # uses %{version} here',
+            self.SOURCE_FIXME,
+            'Source1:        %{name}-%{version}.tar.gz',
+            'Source2:        %{sbt_ivy_artifact} process',
+            self.PATCH_FIXME,
+            # the brace-the-macros pass runs before the handler, so the
+            # bare macro reaches the flag already braced
+            'Patch0:         fix-%{version}.patch',
+            'Patch1:         100%%-coverage.patch',
+        ]
+
+    def test_macro_in_patch_source_filename_directory_and_url_macro(
+        self, preamble: RpmPreamble
+    ) -> None:
+        """Test the directory macro flag, the %{url} quiet, and Patch args quiet."""
+        lines = [
+            'Patch0:         patches/%{version}/fix.patch',
+            'Patch1:         %sbt_ivy_artifact process',
+            'Source0:        subdir/%{version}/file.tar.gz',
+            'Source1:        %{url}/archive/%{version}.tar.gz',
+        ]
+        assert self._flatten(preamble, lines) == [
+            self.SOURCE_FIXME,
+            'Source0:        subdir/%{version}/file.tar.gz',
+            'Source1:        %{url}/archive/%{version}.tar.gz',
+            self.PATCH_FIXME,
+            'Patch0:         patches/%{version}/fix.patch',
+            'Patch1:         %{sbt_ivy_artifact}',
+        ]
+
+    def test_macro_in_patch_source_filename_fixme_dedup(self, preamble: RpmPreamble) -> None:
+        """Test that only the exact FIXME above a line suppresses its flag."""
+        lines = [
+            '# FIXME: check the URL by hand',
+            'Source0:        %{name}-%{version}.tar.gz',
+            self.SOURCE_FIXME,
+            '# kept note',
+            'Source1:        other-%{version}.tar.gz',
+        ]
+        assert self._flatten(preamble, lines) == [
+            '# FIXME: check the URL by hand',
+            self.SOURCE_FIXME,
+            'Source0:        %{name}-%{version}.tar.gz',
+            self.SOURCE_FIXME,
+            '# kept note',
+            'Source1:        other-%{version}.tar.gz',
+        ]
+
+    def test_macro_in_patch_source_filename_rerun(self, preamble: RpmPreamble) -> None:
+        """Test that a second run over flagged output adds no second FIXME."""
+        flagged = [
+            self.SOURCE_FIXME,
+            'Source0:        %{name}-%{version}.tar.gz',
+            self.PATCH_FIXME,
+            'Patch0:         fix-%{version}.patch',
+        ]
+        assert self._flatten(preamble, flagged) == flagged
+
+    def test_macro_in_patch_source_filename_minimal_quiet(
+        self, minimal_preamble: RpmPreamble
+    ) -> None:
+        """Test that minimal mode leaves macro filenames alone."""
+        lines = [
+            'Patch0:         fix-%{version}.patch',
+            'Source0:        https://example.org/%{name}-%{version}.tar.gz',
+            'Source0:        %{name}-%{version}.tar.gz',
+        ]
+        assert self._flatten(minimal_preamble, lines) == lines
+
 
 class TestRpmPreambleOrder:
     """We run few tests to ensure minimal mode keeps the preamble order."""

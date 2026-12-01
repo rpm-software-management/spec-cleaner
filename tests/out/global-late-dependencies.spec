@@ -12,6 +12,7 @@ Release:        0
 Summary:        Global dependencies
 License:        MIT
 URL:            https://example.org
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         %{srcname}-%{version}.tar.gz
 Requires:       %docdir
 

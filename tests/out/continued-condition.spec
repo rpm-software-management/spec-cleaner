@@ -14,6 +14,7 @@ Release:        0
 Summary:        Test a condition continued with a backslash stays whole
 License:        MIT
 URL:            https://example.org
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         %{srcname}-%{?srcver}.tar.gz
 Provides:       docfmt(%{?docfmt})
 %if 0%{?suse_version} > 1500 || \

@@ -135,6 +135,18 @@ class TestRpmPreambleElements:
             '#!BuildConflicts: dup [x86_64]',
         ]
 
+    def test_remove_duplicates_plain_lines_dedups_identical_comments(
+        self, elements: RpmPreambleElements
+    ) -> None:
+        """Test that merging duplicate lines keeps an identical comment once."""
+        lines: list[GroupItem] = [
+            ['# shared note', 'Source: foo'],
+            ['# shared note', '# other note', 'Source: foo'],
+        ]
+        assert elements._remove_duplicates(lines) == [
+            ['# shared note', '# other note', 'Source: foo'],
+        ]
+
     def test_verify_prereq_message_without_prereq(self, elements: RpmPreambleElements) -> None:
         """Test that the fixme comment is not added when no prereq is present."""
         assert elements._verify_prereq_message(['BuildRequires: gcc', '']) == [

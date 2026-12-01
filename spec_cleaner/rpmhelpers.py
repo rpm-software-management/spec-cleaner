@@ -420,8 +420,13 @@ def sort_uniq(seq: list[GroupItem]) -> list[GroupItem]:
                 item.pop()
                 # Remove it from orginal
                 prev.pop()
-                # join together
-                prev += item
+                # join together, keeping each comment line once: both
+                # copies of a duplicated line carry the same comments
+                # (e.g. the FIXME above a macro Source:), and joining
+                # them verbatim would print the comment twice
+                for comment in item:
+                    if comment not in prev:
+                        prev.append(comment)
                 # append the value back
                 prev.append(marker)
                 result[idx] = prev

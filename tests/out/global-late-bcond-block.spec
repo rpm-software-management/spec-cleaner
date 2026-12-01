@@ -20,6 +20,7 @@ Release:        0
 Summary:        Test %{?builddoc:with docs}
 License:        MIT
 URL:            https://example.org
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source:         foo-%{version}.tar.gz
 Provides:       testflag(%{?testflag}x)
 

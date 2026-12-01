@@ -10,8 +10,11 @@ Release:        0
 Summary:        AppArmor userlevel parser utility
 License:        GPL-2.0-or-later
 Group:          Productivity/Networking/Security
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source0:        apparmor-%{version}.tar.gz
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source1:        apparmor-%{version}.tar.gz.asc
+# FIXME: do not use a macro in the Source: filename; the file on disk must be renamed when the macro value changes
 Source2:        %{name}.keyring
 BuildRequires:  bbb
 BuildRequires:  pkgconfig
