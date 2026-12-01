@@ -1027,6 +1027,8 @@ class RpmPreamble(Section):
         (https://example.org/%{name}-%{version}.tar.gz): the file is
         fetched from the URL, so nothing is renamed by hand when the
         macro value moves, and that form is the standard Source line.
+        A `%{url}` or bare `%url` first component builds a URL as
+        well, so it stays quiet too.
         A macro in the directory part of a URL, or one mentioned in a
         trailing comment, stays quiet as well, as does a macro invocation
         with arguments (%sbt_ivy_artifact process): it names no literal

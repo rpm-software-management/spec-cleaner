@@ -513,19 +513,19 @@ class RpmPreambleElements:
     @staticmethod
     def _absorb_line_comments(kept: GroupItem, dropped: GroupItem) -> GroupItem:
         """Return the kept element extended with the dropped one's comments."""
-        comments: list[GroupItem] = []
-        for element in (kept, dropped):
-            if isinstance(element, list):
-                comments += element[:-1]
-        if not comments:
+        kept_comments: list[GroupItem] = kept[:-1] if isinstance(kept, list) else []
+        dropped_comments: list[GroupItem] = dropped[:-1] if isinstance(dropped, list) else []
+        if not kept_comments and not dropped_comments:
             return kept
         line = kept[-1] if isinstance(kept, list) else kept
         # the same comment above both copies is one comment, not two:
         # a duplicate line flagged twice would otherwise print its
-        # FIXME once per copy above the single merged line
-        seen: set[str] = set()
-        unique: list[GroupItem] = []
-        for comment in comments:
+        # FIXME once per copy above the single merged line; the kept
+        # copy's comments are emitted verbatim, like sort_uniq does,
+        # so a comment repeated above one copy stays repeated
+        seen: set[str] = {str(comment) for comment in kept_comments}
+        unique: list[GroupItem] = list(kept_comments)
+        for comment in dropped_comments:
             if str(comment) not in seen:
                 seen.add(str(comment))
                 unique.append(comment)
