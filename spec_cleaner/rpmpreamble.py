@@ -95,6 +95,11 @@ class RpmPreamble(Section):
         # do we want pkgconfig and others?
         self.pkgconfig: bool = options['pkgconfig']
         self.perl: bool = options['perl']
+        # the --perl expansion only runs on Perl packages; the
+        # cleaner detects that from the spec itself (#538). Direct
+        # users of this class without a full cleaner run keep the
+        # old behaviour.
+        self.perl_package: bool = options.get('perl_package', True)
         self.cmake: bool = options['cmake']
         self.tex: bool = options['tex']
         # names of the macros that take arguments, for the dependency
@@ -567,7 +572,7 @@ class RpmPreamble(Section):
                     )
                 # checking if it is not list is simple avoidance of running
                 # over already converted values
-                if not isinstance(converted, list) and self.perl:
+                if not isinstance(converted, list) and self.perl and self.perl_package:
                     converted = self._pkgname_to_brackety(converted, 'perl', self.perl_conversions)
                 if not isinstance(converted, list) and self.tex:
                     converted = self._pkgname_to_brackety(converted, 'tex', self.tex_conversions)

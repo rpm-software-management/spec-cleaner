@@ -3,6 +3,7 @@
 import copy
 import pickle
 from collections.abc import Callable, Iterable
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -683,3 +684,72 @@ class TestRpmBaseExceptionError:
         """The exception survives copy.copy."""
         err = RpmWrongArgsError('foo does not exist.')
         assert copy.copy(err).args == err.args
+
+
+class TestPerlPackageDetection:
+    """Unit tests for RpmSpecCleaner._find_perl_package (#538)."""
+
+    @staticmethod
+    def _detect(default_options: Callable[..., dict[str, Any]], content: str) -> bool:
+        """Run the cleaner setup over the spec content and return the perl_package flag."""
+        options = default_options()
+        Path(options['specfile']).write_text(content)
+        return bool(RpmSpecCleaner(options).options['perl_package'])
+
+    @pytest.mark.parametrize(
+        'content',
+        [
+            'Name: perl\n',
+            'Name: perl-Foo\n',
+            'Name: perl-%{modname}\n',
+            'Name: foo\n%package -n perl-Bar\n',
+            'Name: foo\n%package -nperl-Bar\n',
+            '  Name: perl-Foo\n',
+            'Name: foo\n  %package -n perl-Bar\n',
+            'Name: foo\n%install\n%perl_process_packlist\n',
+            'Name: foo\n%files\n%{perl_vendorlib}\n',
+            'Name: foo\n%files\n%dir %{perl_vendorlib}\n',
+            'Name: foo\n%description\n%perl_process_packlist\n%install\n%perl_process_packlist\n',
+        ],
+    )
+    def test_perl_package_detected(
+        self, default_options: Callable[..., dict[str, Any]], content: str
+    ) -> None:
+        """A perl name, perl subpackage or %perl_* macro marks a Perl package."""
+        assert self._detect(default_options, content) is True
+
+    @pytest.mark.parametrize(
+        'content',
+        [
+            'Name: foo\nBuildRequires: perl\n',
+            'Name: foo\nBuildRequires: perl-JSON\n',
+            'Name: foo\nRequires: perl(Foo::Bar)\n',
+            'Name: foo-perl\n',
+            'Name: buildignore-perl\n',
+            'Name: perlfoo\n',
+            'BuildRequires: perl\n',
+            'Name: foo\n%package -n %{name}-perl\n',
+            'Name: foo\n# see %perl_process_packlist\n',
+            'Name: foo\n# bump %perl_version here\n',
+            'Name: foo\nBuildRequires: gcc # see %perl_process_packlist\n',
+            'Name: foo\nURL: https://example.com/%perl_foo\n',
+            'Name: foo\n%install\necho %%perl_process_packlist\n',
+            'Name: foo\n%description\n%perl_process_packlist\n',
+            'Name: foo\n%description\nSee %perl_process_packlist for details.\n',
+            'Name: foo\n%description\n%%perl_process_packlist\n',
+            'Name: foo\n%changelog\n* Mon Dec 1 2026 - mention %perl_process_packlist\n',
+        ],
+    )
+    def test_not_perl_package(
+        self, default_options: Callable[..., dict[str, Any]], content: str
+    ) -> None:
+        """A bare perl dep, a perl module dep or a -perl suffix does not qualify."""
+        assert self._detect(default_options, content) is False
+
+    def test_rpmpreamble_defaults_perl_package_true(
+        self, default_options: Callable[..., dict[str, Any]]
+    ) -> None:
+        """A direct RpmPreamble user without a cleaner run keeps the --perl expansion."""
+        options = RpmSpecCleaner(default_options()).options
+        options.pop('perl_package')
+        assert RpmPreamble(options).perl_package is True

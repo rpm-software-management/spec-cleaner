@@ -302,6 +302,13 @@ class TestCompare:
             ('pkgconfrequires.spec', 'out', {'pkgconfig': False}),
             ('tex.spec', 'tex', {'tex': True}),
             ('perl.spec', 'perl', {'perl': True}),
+            ('perl-nonperl.spec', 'perl', {'perl': True}),
+            (
+                'perl-nonperl.spec',
+                'out-minimal',
+                {'perl': True, 'minimal': True, 'pkgconfig': True},
+            ),
+            ('perl-module-dep.spec', 'perl', {'perl': True}),
             ('cmake.spec', 'cmake', {'cmake': True}),
             ('buildignore-perl.spec', 'perl', {'perl': True}),
             ('buildignore-tex.spec', 'tex', {'tex': True}),

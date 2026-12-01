@@ -106,8 +106,11 @@ debugging "works on my machine" differences:
   headers use its subclass `RpmPackage`. Most bugs live here.
 - **`--perl` rewrites perl package dependencies to `perl()` symbols**,
   one per module listed in `data/perl_conversions.txt`;
-  Provides/Obsoletes are left alone. `--pkgconfig`, `--cmake` and
-  `--tex` work the same way.
+  Provides/Obsoletes are left alone. It only runs on Perl packages
+  (a `perl`/`perl-*` name, a `perl`/`perl-*` subpackage, or a `%perl_*`
+  macro use); other specs keep their dependencies as written.
+  `--pkgconfig`, `--cmake` and `--tex` do the analogous conversion
+  for their own ecosystems.
 - **TeX Live specs are excluded from sweeps, permanently.**
   `texlive.spec` and `texlive-*` are generated, so the corpus sweep
   skips them. Nothing in the tool enforces this — it is a policy for

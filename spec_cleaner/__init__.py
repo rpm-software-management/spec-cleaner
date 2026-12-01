@@ -119,7 +119,7 @@ def process_args(argv: list[str]) -> dict[str, Any]:
     parser.add_argument(
         '--perl',
         action='store_true',
-        help='convert dependencies to their perl() counterparts, highly expansive use carefully',
+        help='convert dependencies to their perl() counterparts on Perl packages, highly expansive use carefully',
     )
     parser.add_argument(
         '-t',

@@ -168,6 +168,10 @@ class RpmSpecCleaner:
 
         self._find_bare_patch()
 
+        # Detect whether the spec is a Perl package, so the --perl
+        # expansion only runs where it belongs (#538)
+        self._find_perl_package()
+
         # Set what will be the output of the cleaning
         self._select_mode()
 
@@ -314,6 +318,61 @@ class RpmSpecCleaner:
             not self.options['minimal'] and bare_patch and not has_patch0
         )
         self.fin.seek(0)
+
+    def _find_perl_package(self) -> None:
+        """
+        Decide whether the specfile is a Perl package.
+
+        The --perl expansion converts dependencies to their perl()
+        counterparts, which explodes a bare 'perl' dependency into
+        hundreds of lines. That is only wanted for Perl packages:
+        the specs packaging Perl modules, whose name is 'perl' or
+        starts with 'perl-', one of whose subpackages is, or which
+        use the %perl_* packaging macros. A mere dependency on perl
+        or on a perl module does not qualify: a non-Perl package can
+        need perl for a build or test script without being a Perl
+        package (#538).
+
+        Prose does not count: a mention of a %perl_* macro in a
+        comment, in the %description or %changelog body, as part of
+        a URL or as an escaped '%%' literal is not a macro use.
+        """
+        self.options['perl_package'] = False
+        in_prose = False
+        for line in self.fin:
+            new_section = next(
+                (
+                    section_class
+                    for regexp, section_class in self.section_starts
+                    if regexp.match(line)
+                ),
+                None,
+            )
+            if new_section is not None:
+                in_prose = new_section in (RpmDescription, RpmChangelog)
+                if in_prose:
+                    continue
+            if in_prose:
+                continue
+            line = Section._strip_trailing_comment(line)
+            match = self.reg.re_name.match(line)
+            if match and self._is_perl_name(match.group(1)):
+                self.options['perl_package'] = True
+                break
+            match = self.reg.re_package_n.match(line)
+            if match and self._is_perl_name(match.group(1)):
+                self.options['perl_package'] = True
+                break
+            if self.reg.re_perl_macro.search(line):
+                self.options['perl_package'] = True
+                break
+        self.fin.seek(0)
+
+    @staticmethod
+    def _is_perl_name(name: str) -> bool:
+        """Whether a package name is the perl interpreter or a perl module package."""
+        name = name.lower()
+        return name == 'perl' or name.startswith('perl-')
 
     def _load_licenses(self) -> None:
         """
