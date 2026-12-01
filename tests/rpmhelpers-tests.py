@@ -123,6 +123,20 @@ class TestRpmhelpers:
             ('#!BuildRequires: foo', True, -1),
             ('#!BuildRequires: foo', False, 0),
             ('#!BuildRequires: foo # bar', True, 21),
+            # a '#' inside quotes is string text, not a comment start (#549)
+            ('echo "a # b" %perl_process_packlist', False, -1),
+            ("echo 'a # b' %perl_process_packlist", False, -1),
+            ('echo "a # b" # real comment', False, 13),
+            ('foo "bar" # baz', False, 10),
+            ('foo "bar # baz', False, -1),
+            # quotes inside a macro body do not open one
+            ('%{?foo: "x"} # bar', False, 13),
+            # an escaped quote opens nothing
+            ('foo \\"a # b\\" # c', False, 8),
+            # a '#' before any quote is still a comment
+            ('foo # bar "baz', False, 4),
+            # an apostrophe opens a single quote, as in shell
+            ("don't # foo", False, -1),
         ],
     )
     def test_trailing_comment_start(self, value: str, skip_pragma: bool, expected: int) -> None:
