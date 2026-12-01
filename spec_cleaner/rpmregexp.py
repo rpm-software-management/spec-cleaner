@@ -241,7 +241,10 @@ class Regexp:
     # otherproviders(foo)
     re_otherproviders = re.compile(r'^otherproviders\(\s*(\S+)\s*\)\s*$')
     re_pypi_type = re.compile(r'^/packages/(?P<type>[\w|.]+)')
-    re_pypi_hashed = re.compile(r'^/packages/[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{60}/')
+    # a hashed url's first directory is the first two hex digits of the
+    # file hash, never a package type, so any such path is left alone
+    # whatever the hash length or layout
+    re_pypi_hashed = re.compile(r'^/packages/[0-9a-fA-F]{2}/')
     # '%' is a plain name character and a brace must close, so a name splits only one way
     re_pypi_modname = re.compile(r'^(?P<pkgname>(?:[\w.\-+%]|\{\w+\})+)\-(%{?\w+}?|[\d\.]+)')
     re_modname_define = re.compile(r'^%(?:define|global)\s+modname\s+(\S+)\s*$')

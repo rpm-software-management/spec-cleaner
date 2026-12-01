@@ -290,7 +290,9 @@ class RpmPreamble(Section):
         if parsed.hostname not in self.PYPI_SOURCE_HOSTS:
             return url
 
-        # hashed download url, its first directory is not a package type
+        # hashed download url, its first directory is not a package type:
+        # the first two hex digits of the file hash, so leave any such
+        # path alone whatever the hash length or layout
         if self.reg.re_pypi_hashed.match(parsed.path):
             return url
 
