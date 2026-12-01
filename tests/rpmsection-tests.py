@@ -8,6 +8,7 @@ from spec_cleaner.rpmcheck import RpmCheck
 from spec_cleaner.rpmcleaner import RpmSpecCleaner
 from spec_cleaner.rpmregexp import Regexp
 from spec_cleaner.rpmsection import Section
+from spec_cleaner.rpmshellscan import sed_regex_spans
 
 
 def _section(default_options: Callable[..., dict[str, Any]], defined_macros: set[str]) -> Section:
@@ -121,6 +122,925 @@ def test_fontsdir_is_not_a_rewrite_target(
     assert '%{_fontsdir}' not in section.replace_known_dirs(
         'install -D foo %{buildroot}/usr/share/fonts/foo.ttf'
     )
+
+
+# gh#541: the match-pattern argument of sed/grep (and its spellings
+# egrep, fgrep) carries literals matching upstream text or
+# source-tree paths; the path rewrite must leave them alone, while
+# paths elsewhere on the line are still rewritten.
+SED_GREP_PATTERNS = [
+    (
+        "sed -i 's|/usr/share/doc|/usr/share/man|' file",
+        "sed -i 's|/usr/share/doc|%{_datadir}/man|' file",
+    ),
+    (
+        "grep -r '/usr/share/doc' .",
+        "grep -r '/usr/share/doc' .",
+    ),
+    (
+        "grep '/usr/lib64/foo' file",
+        "grep '/usr/lib64/foo' file",
+    ),
+    (
+        "sed 's:/usr/bin/foo:/usr/bin/bar:' /usr/share/doc/file",
+        "sed 's:/usr/bin/foo:%{_bindir}/bar:' %{_datadir}/doc/file",
+    ),
+    (
+        "egrep '/usr/share/doc' file",
+        "egrep '/usr/share/doc' file",
+    ),
+    (
+        "grep -e '/usr/share/doc' file",
+        "grep -e '/usr/share/doc' file",
+    ),
+    (
+        "sed -e 's|/usr/share/doc|x|' file",
+        "sed -e 's|/usr/share/doc|x|' file",
+    ),
+    (
+        'grep "/usr/share/doc" file',
+        'grep "/usr/share/doc" file',
+    ),
+    (
+        'grep /usr/share/doc file',
+        'grep /usr/share/doc file',
+    ),
+    (
+        'grep foo /usr/share/doc/file',
+        'grep foo %{_datadir}/doc/file',
+    ),
+    # the replacement of an s command is a real path: it still rewrites,
+    # while the regex stays literal (gh#541)
+    (
+        'sed -i "s|@libdir@|/usr/lib64|g" Makefile',
+        'sed -i "s|@libdir@|%{_prefix}/lib64|g" Makefile',
+    ),
+    (
+        "sed -i 's|@docdir@|/usr/share/doc|' file",
+        "sed -i 's|@docdir@|%{_datadir}/doc|' file",
+    ),
+    (
+        "sed 's|/usr/share/a|/usr/share/b|; s|/usr/lib64/c|/usr/lib64/d|' file",
+        "sed 's|/usr/share/a|%{_datadir}/b|; s|/usr/lib64/c|%{_libdir}/d|' file",
+    ),
+    # a '/' inside a [...] bracket expression is a literal member,
+    # not the end of the regex: the pattern stays literal and a file
+    # argument still rewrites (gh#541)
+    (
+        "sed 's/[/]/x/' /usr/share/doc/file",
+        "sed 's/[/]/x/' %{_datadir}/doc/file",
+    ),
+    # an address regex stays literal; a y command is shielded whole;
+    # a file named by the w flag still rewrites
+    (
+        "sed '/usr/share/doc/d' file",
+        "sed '/usr/share/doc/d' file",
+    ),
+    (
+        "sed 'y|/usr/share|abc|' file",
+        "sed 'y|/usr/share|abc|' file",
+    ),
+    (
+        "sed 's|a|b|w /usr/share/doc/out' file",
+        "sed 's|a|b|w %{_datadir}/doc/out' file",
+    ),
+    # a second -e is a pattern too
+    (
+        "sed -e 's|/usr/share/a|x|' -e 's|/usr/lib64/b|y|' file",
+        "sed -e 's|/usr/share/a|x|' -e 's|/usr/lib64/b|y|' file",
+    ),
+    # -m consumes its value; the pattern after it is still shielded
+    (
+        "grep -m 1 '/usr/share/doc' file",
+        "grep -m 1 '/usr/share/doc' file",
+    ),
+    # --regexp takes its value attached or separate
+    (
+        "grep --regexp='/usr/share/doc' file",
+        "grep --regexp='/usr/share/doc' file",
+    ),
+    (
+        "grep --regexp '/usr/share/doc' file",
+        "grep --regexp '/usr/share/doc' file",
+    ),
+    # -f provides the program: its value and the file after it rewrite
+    (
+        'grep -f /usr/share/patterns /usr/share/doc/file',
+        'grep -f %{_datadir}/patterns %{_datadir}/doc/file',
+    ),
+    # with -e given, the first non-option argument is a file, not a script
+    (
+        "sed -e 's|/usr/share/a|x|' /usr/share/doc/file",
+        "sed -e 's|/usr/share/a|x|' %{_datadir}/doc/file",
+    ),
+    # a file argument after the pattern still rewrites
+    (
+        "grep -v '/usr/share/doc' /usr/share/doc/file",
+        "grep -v '/usr/share/doc' %{_datadir}/doc/file",
+    ),
+    # a second invocation on the same line is shielded too
+    (
+        "sed 's|/usr/share|x|' file; grep '/usr/lib64/y' file2",
+        "sed 's|/usr/share|x|' file; grep '/usr/lib64/y' file2",
+    ),
+    # a command name inside a pattern is not scanned
+    (
+        "grep 'sed' /usr/share/doc/file",
+        "grep 'sed' %{_datadir}/doc/file",
+    ),
+    # rg is not used in spec files: its pattern rewrites like any other word
+    (
+        "rg '/usr/share/doc' .",
+        "rg '%{_datadir}/doc' .",
+    ),
+    # -- ends the options: the argument after it is the pattern
+    (
+        "grep -- '/usr/share/doc' file",
+        "grep -- '/usr/share/doc' file",
+    ),
+    # -- after -e: the argument after it is a file, not a pattern
+    (
+        "grep -e '/usr/share/a' -- /usr/share/doc/file",
+        "grep -e '/usr/share/a' -- %{_datadir}/doc/file",
+    ),
+    # --file takes its value attached or separate; the file after it rewrites
+    (
+        'grep --file=/usr/share/patterns /usr/share/doc/file',
+        'grep --file=%{_datadir}/patterns %{_datadir}/doc/file',
+    ),
+    (
+        'grep --file /usr/share/patterns /usr/share/doc/file',
+        'grep --file %{_datadir}/patterns %{_datadir}/doc/file',
+    ),
+    # --binary-files, --exclude-from and --group-separator take a value
+    (
+        "grep --binary-files text '/usr/share/doc' file",
+        "grep --binary-files text '/usr/share/doc' file",
+    ),
+    (
+        "grep --exclude-from /usr/share/patterns '/usr/share/doc' file",
+        "grep --exclude-from %{_datadir}/patterns '/usr/share/doc' file",
+    ),
+    (
+        "grep --group-separator SEP '/usr/share/doc' file",
+        "grep --group-separator SEP '/usr/share/doc' file",
+    ),
+    # --color takes no value for grep: the word after it is the pattern
+    (
+        "grep --color always '/usr/share/doc'",
+        "grep --color always '%{_datadir}/doc'",
+    ),
+    # a pattern-taking option after the first positional is still seen
+    (
+        "grep '/usr/share/doc' -e '/usr/share/a' file",
+        "grep '/usr/share/doc' -e '/usr/share/a' file",
+    ),
+    (
+        "sed 's|/usr/share/a|x|' -e 's|/usr/share/b|y|' file",
+        "sed 's|/usr/share/a|x|' -e 's|/usr/share/b|y|' file",
+    ),
+    (
+        "grep -e '/usr/share/a' --binary-files text -e '/usr/share/doc' file",
+        "grep -e '/usr/share/a' --binary-files text -e '/usr/share/doc' file",
+    ),
+    (
+        "grep -v '/usr/share/doc' -e '/usr/share/a' file",
+        "grep -v '/usr/share/doc' -e '/usr/share/a' file",
+    ),
+    (
+        "grep '/usr/share/doc' --regexp '/usr/share/a' file",
+        "grep '/usr/share/doc' --regexp '/usr/share/a' file",
+    ),
+    (
+        "grep -e '/usr/share/a' file -e '/usr/share/doc'",
+        "grep -e '/usr/share/a' file -e '/usr/share/doc'",
+    ),
+    # an absolute path to the tool takes the same shield
+    (
+        "/usr/bin/sed 's|/usr/share/doc|x|' file",
+        "%{_bindir}/sed 's|/usr/share/doc|x|' file",
+    ),
+    # a command name as a path component is a file, not a command:
+    # the file after it still rewrites
+    (
+        'echo /usr/share/sed /usr/share/doc/file',
+        'echo %{_datadir}/sed %{_datadir}/doc/file',
+    ),
+    (
+        "sed 's|/usr/share/a|x|' /usr/share/sed /usr/share/doc/file",
+        "sed 's|/usr/share/a|x|' %{_datadir}/sed %{_datadir}/doc/file",
+    ),
+    (
+        "grep '/usr/share/a' /usr/bin/grep /usr/share/doc/file",
+        "grep '/usr/share/a' %{_bindir}/grep %{_datadir}/doc/file",
+    ),
+    # a tool name as an argument is not a command: the path after it rewrites
+    (
+        'ln -s /usr/bin/sed /usr/share/doc/link',
+        'ln -s %{_bindir}/sed %{_datadir}/doc/link',
+    ),
+    (
+        'cp sed /usr/share/doc/x',
+        'cp sed %{_datadir}/doc/x',
+    ),
+    (
+        'echo grep /usr/share/doc',
+        'echo grep %{_datadir}/doc',
+    ),
+    # an assignment, shell keyword or bare wrapper word before the
+    # command still finds it, so its pattern stays literal
+    (
+        "xargs sed 's|/usr/share/a|x|' file",
+        "xargs sed 's|/usr/share/a|x|' file",
+    ),
+    (
+        "LC_ALL=C grep '/usr/share/doc' file",
+        "LC_ALL=C grep '/usr/share/doc' file",
+    ),
+    (
+        "! grep '/usr/share/doc' file",
+        "! grep '/usr/share/doc' file",
+    ),
+    (
+        "exec grep '/usr/share/doc' file",
+        "exec grep '/usr/share/doc' file",
+    ),
+    (
+        "if true; then grep '/usr/share/doc' file",
+        "if true; then grep '/usr/share/doc' file",
+    ),
+    # macro-spelled and relative/quoted command paths take the same shield
+    # (%{_bindir}/sed is also the idempotency pin: it is what cleaning
+    # /usr/bin/sed produces, and cleaning it again must change nothing)
+    (
+        "%{_bindir}/sed 's|/usr/share/doc|x|' file",
+        "%{_bindir}/sed 's|/usr/share/doc|x|' file",
+    ),
+    (
+        "%{_bindir}/grep '/usr/share/doc' file",
+        "%{_bindir}/grep '/usr/share/doc' file",
+    ),
+    (
+        "%{_sbindir}/grep '/usr/share/doc' file",
+        "%{_sbindir}/grep '/usr/share/doc' file",
+    ),
+    (
+        "./sed 's|/usr/share/doc|x|' file",
+        "./sed 's|/usr/share/doc|x|' file",
+    ),
+    (
+        '"grep" \'/usr/share/doc\' file',
+        '"grep" \'/usr/share/doc\' file',
+    ),
+    (
+        "'sed' 's|/usr/share/doc|x|' file",
+        "'sed' 's|/usr/share/doc|x|' file",
+    ),
+    (
+        "%_bindir/sed 's|/usr/share/doc|x|' file",
+        "%{_bindir}/sed 's|/usr/share/doc|x|' file",
+    ),
+    # a command name that is not a tool, or a path component, is not a command
+    (
+        "my-grep '/usr/share/doc' file",
+        "my-grep '%{_datadir}/doc' file",
+    ),
+    (
+        "agrep '/usr/share/doc' file",
+        "agrep '%{_datadir}/doc' file",
+    ),
+    (
+        "/usr/share/sed 's|/usr/share/doc|x|' file",
+        "%{_datadir}/sed 's|%{_datadir}/doc|x|' file",
+    ),
+    # a literal sbin path shields like its %{_sbindir} macro spelling
+    (
+        "/usr/sbin/grep '/usr/share/doc' file",
+        "%{_sbindir}/grep '/usr/share/doc' file",
+    ),
+    # an unknown long option is a flag: the word after it is the pattern
+    (
+        "grep --rec '/usr/share/doc' file",
+        "grep --rec '/usr/share/doc' file",
+    ),
+    (
+        "grep --re '/usr/share/doc' file",
+        "grep --re '/usr/share/doc' file",
+    ),
+    # a double slash in a command path still names the tool
+    (
+        "/usr/bin//sed 's|/usr/share/doc|x|' file",
+        "%{_bindir}//sed 's|/usr/share/doc|x|' file",
+    ),
+    (
+        "%{_bindir}//sed 's|/usr/share/doc|x|' file",
+        "%{_bindir}//sed 's|/usr/share/doc|x|' file",
+    ),
+    # branches of the sed-script parser: addresses, labels, comments,
+    # negation, unterminated and unparseable scripts
+    (
+        "sed 's|/usr\\/share|/usr/share/b|' file",
+        "sed 's|/usr\\/share|%{_datadir}/b|' file",
+    ),
+    (
+        "sed '' file",
+        "sed '' file",
+    ),
+    (
+        "sed ';' file",
+        "sed ';' file",
+    ),
+    (
+        "sed '  /usr/share/doc/d' file",
+        "sed '  /usr/share/doc/d' file",
+    ),
+    (
+        "sed '/foo/, /bar/d' file",
+        "sed '/foo/, /bar/d' file",
+    ),
+    (
+        "sed '/foo' file",
+        "sed '/foo' file",
+    ),
+    (
+        "sed '\\%/usr/share/doc/%{d}' file",
+        "sed '\\%/usr/share/doc/%{d}' file",
+    ),
+    (
+        "sed '\\%' file",
+        "sed '\\%' file",
+    ),
+    (
+        "sed '\\%{x}' file",
+        "sed '\\%{x}' file",
+    ),
+    (
+        "sed '1,/usr/share/doc/d' file",
+        "sed '1,/usr/share/doc/d' file",
+    ),
+    (
+        "sed '10,+5d' file",
+        "sed '10,+5d' file",
+    ),
+    (
+        "sed '1~2d' file",
+        "sed '1~2d' file",
+    ),
+    (
+        "sed '~2d' file",
+        "sed '~2d' file",
+    ),
+    (
+        "sed '/foo/ d' file",
+        "sed '/foo/ d' file",
+    ),
+    (
+        "sed '/foo/' file",
+        "sed '/foo/' file",
+    ),
+    (
+        "sed '/foo/!d' file",
+        "sed '/foo/!d' file",
+    ),
+    (
+        "sed '/foo/! d' file",
+        "sed '/foo/! d' file",
+    ),
+    (
+        "sed '/foo/!' file",
+        "sed '/foo/!' file",
+    ),
+    (
+        "sed '{s|/usr/share/a|/usr/share/b|}' file",
+        "sed '{s|/usr/share/a|%{_datadir}/b|}' file",
+    ),
+    (
+        "sed '# /usr/share/doc' file",
+        "sed '# /usr/share/doc' file",
+    ),
+    (
+        "sed ':a; s|/usr/share/a|/usr/share/b|' file",
+        "sed ':a; s|/usr/share/a|%{_datadir}/b|' file",
+    ),
+    (
+        "sed 's' file",
+        "sed 's' file",
+    ),
+    (
+        "sed 's\\/usr/share/a|b|' file",
+        "sed 's\\/usr/share/a|b|' file",
+    ),
+    (
+        "sed 's|/usr/share/a|/usr/share/b' file",
+        "sed 's|/usr/share/a|%{_datadir}/b' file",
+    ),
+    (
+        "sed 'y' file",
+        "sed 'y' file",
+    ),
+    (
+        "sed 'y\\/usr/share|abc|' file",
+        "sed 'y\\/usr/share|abc|' file",
+    ),
+    (
+        "sed 'y|/usr/share|abc' file",
+        "sed 'y|/usr/share|abc' file",
+    ),
+    (
+        "sed 'y|/usr/share|' file",
+        "sed 'y|/usr/share|' file",
+    ),
+    (
+        "sed 'r /usr/share/doc/file' input",
+        "sed 'r %{_datadir}/doc/file' input",
+    ),
+    (
+        "sed '@' file",
+        "sed '@' file",
+    ),
+    (
+        "sed '/foo/ ,/bar/d' file",
+        "sed '/foo/ ,/bar/d' file",
+    ),
+    (
+        "sed 'y|abc' file",
+        "sed 'y|abc' file",
+    ),
+    # a value-taking option with no value: at the end of the line, or
+    # before an operator, the value is missing and nothing is consumed
+    (
+        'sed -e',
+        'sed -e',
+    ),
+    (
+        'grep -m',
+        'grep -m',
+    ),
+    (
+        "sed -e | grep '/usr/share/doc' file",
+        "sed -e | grep '/usr/share/doc' file",
+    ),
+    (
+        'grep --regexp',
+        'grep --regexp',
+    ),
+    (
+        'grep --max-count',
+        'grep --max-count',
+    ),
+    # a command after a shell keyword is still a command
+    (
+        "if grep '/usr/share/doc' file; then",
+        "if grep '/usr/share/doc' file; then",
+    ),
+    (
+        "if ! grep '/usr/share/doc' file; then",
+        "if ! grep '/usr/share/doc' file; then",
+    ),
+    (
+        "while grep '/usr/share/doc' file; do",
+        "while grep '/usr/share/doc' file; do",
+    ),
+    (
+        "until grep '/usr/share/doc' file; do",
+        "until grep '/usr/share/doc' file; do",
+    ),
+    (
+        "elif grep '/usr/share/doc' file; then",
+        "elif grep '/usr/share/doc' file; then",
+    ),
+    (
+        "else grep '/usr/share/doc' file",
+        "else grep '/usr/share/doc' file",
+    ),
+    # a bare wrapper word still leaves the tool a command, so its
+    # pattern stays literal; an option or other word between the
+    # wrapper and the tool leaves it an argument, so its pattern
+    # rewrites — and so does a file argument after it
+    (
+        "sudo grep '/usr/share/doc' file",
+        "sudo grep '/usr/share/doc' file",
+    ),
+    (
+        'sudo -u root grep -q foo /etc/bar',
+        'sudo -u root grep -q foo %{_sysconfdir}/bar',
+    ),
+    (
+        'xargs -0 grep -l foo /usr/share/doc/a',
+        'xargs -0 grep -l foo %{_datadir}/doc/a',
+    ),
+    (
+        "find . -type f | xargs -n1 sed -i 's|a|b|' /usr/share/doc/c",
+        "find . -type f | xargs -n1 sed -i 's|a|b|' %{_datadir}/doc/c",
+    ),
+    # the common prefix forms still find the tool (gh#541)
+    (
+        "find . -name '*.py' | xargs sed -i 's|/usr/lib|x|'",
+        "find . -name '*.py' | xargs sed -i 's|/usr/lib|x|'",
+    ),
+    (
+        "exec sed -i 's|/usr/lib|x|' f",
+        "exec sed -i 's|/usr/lib|x|' f",
+    ),
+    (
+        "env LC_ALL=C sed -i 's|/usr/lib|x|' f",
+        "env LC_ALL=C sed -i 's|/usr/lib|x|' f",
+    ),
+    (
+        "env sed -i 's|/usr/lib|x|' f",
+        "env sed -i 's|/usr/lib|x|' f",
+    ),
+    (
+        "command sed -i 's|/usr/lib|x|' f",
+        "command sed -i 's|/usr/lib|x|' f",
+    ),
+    (
+        "time sed -i 's|/usr/lib|x|' f",
+        "time sed -i 's|/usr/lib|x|' f",
+    ),
+    (
+        "sudo sed -i 's|/usr/lib|x|' f",
+        "sudo sed -i 's|/usr/lib|x|' f",
+    ),
+    (
+        "nice sed -i 's|/usr/lib|x|' f",
+        "nice sed -i 's|/usr/lib|x|' f",
+    ),
+    (
+        "nohup sed -i 's|/usr/lib|x|' f",
+        "nohup sed -i 's|/usr/lib|x|' f",
+    ),
+    # a brace group opens a command list; find -exec runs a command
+    (
+        "{ grep '/usr/share/doc' file; }",
+        "{ grep '/usr/share/doc' file; }",
+    ),
+    (
+        "find . -exec grep '/usr/share/doc' {} \\;",
+        "find . -exec grep '/usr/share/doc' {} \\;",
+    ),
+    (
+        "find . -execdir grep '/usr/share/doc' {} \\;",
+        "find . -execdir grep '/usr/share/doc' {} \\;",
+    ),
+    # += is an environment assignment too
+    (
+        "FOO+=bar grep '/usr/share/doc' file",
+        "FOO+=bar grep '/usr/share/doc' file",
+    ),
+    # -exec only re-arms command position after find
+    (
+        "echo -exec grep '/usr/share/doc' file",
+        "echo -exec grep '%{_datadir}/doc' file",
+    ),
+    (
+        "cp -exec grep '/usr/share/doc' file",
+        "cp -exec grep '%{_datadir}/doc' file",
+    ),
+    # wrapper options running to the end of the line, after a real
+    # invocation: the line is unchanged
+    (
+        "grep '/usr/share/doc' file; sudo -u",
+        "grep '/usr/share/doc' file; sudo -u",
+    ),
+    (
+        "grep '/usr/share/doc' file; command -v",
+        "grep '/usr/share/doc' file; command -v",
+    ),
+    (
+        "grep '/usr/share/doc' file; xargs -0",
+        "grep '/usr/share/doc' file; xargs -0",
+    ),
+    # a wrapper name as an argument never starts a segment: the tool
+    # word after it is an argument too, so its pattern rewrites
+    (
+        "echo xargs sed '/usr/share/doc'",
+        "echo xargs sed '%{_datadir}/doc'",
+    ),
+    (
+        "echo sudo grep '/usr/share/doc'",
+        "echo sudo grep '%{_datadir}/doc'",
+    ),
+    # a tool word inside a double-quoted substitution or command
+    # string is not a command: the paths around it still rewrite
+    # (gh#541)
+    (
+        'cp "$(pwd)/grep.txt" /usr/share/doc/x',
+        'cp "$(pwd)/grep.txt" %{_datadir}/doc/x',
+    ),
+    (
+        'install -m 0644 "$(pwd)/sed-patch.diff" /usr/share/doc/x',
+        'install -m 0644 "$(pwd)/sed-patch.diff" %{_datadir}/doc/x',
+    ),
+    (
+        'echo "$(date): grep results" > /usr/share/doc/log',
+        'echo "$(date): grep results" > %{_datadir}/doc/log',
+    ),
+    (
+        'export CFLAGS="$(echo | sed \'s|/usr/lib64|/x|\')"',
+        'export CFLAGS="$(echo | sed \'s|%{_prefix}/lib64|/x|\')"',
+    ),
+    (
+        'export CFLAGS="`echo | sed \'s|/usr/lib64|/x|\'`"',
+        'export CFLAGS="`echo | sed \'s|%{_prefix}/lib64|/x|\'`"',
+    ),
+    # two substitutions and no tool word: nothing hides, so the path
+    # after the quoted string still rewrites while the grep pattern
+    # after the operator shields
+    (
+        'export FOO="$(echo a) $(echo b)" /usr/share/doc ; grep \'/usr/share/doc\' file',
+        'export FOO="$(echo a) $(echo b)" %{_datadir}/doc ; grep \'/usr/share/doc\' file',
+    ),
+    # a macro-spelled tool word is no different: the full run still
+    # spells the tool bare (replace_utils), and the paths inside
+    # the string rewrite like any other path
+    (
+        'export CFLAGS="$(echo | %{__sed} \'s|/usr/lib64|/x|\')"',
+        'export CFLAGS="$(echo | sed \'s|%{_prefix}/lib64|/x|\')"',
+    ),
+    (
+        'export CFLAGS="`echo | %{__sed} \'s|/usr/lib64|/x|\'`"',
+        'export CFLAGS="`echo | sed \'s|%{_prefix}/lib64|/x|\'`"',
+    ),
+    (
+        'x="$(%{__sed} -e \'s|/usr/lib64/foo|x|\' file)"',
+        'x="$(sed -e \'s|%{_libdir}/foo|x|\' file)"',
+    ),
+    (
+        'eval "%{__sed} -e \'s|/usr/lib64/foo|x|\' file"',
+        'eval "sed -e \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    (
+        'eval \'%__grep "/usr/share/doc" file\'',
+        'eval \'grep "%{_datadir}/doc" file\'',
+    ),
+    (
+        'eval "grep \'/usr/share/doc\' file"',
+        'eval "grep \'%{_datadir}/doc\' file"',
+    ),
+    # a single-quoted eval argument is no different: the paths
+    # inside it rewrite
+    (
+        'eval \'sed "s|/usr/lib64|/x|" file\'',
+        'eval \'sed "s|%{_prefix}/lib64|/x|" file\'',
+    ),
+    # an unquoted eval argument is a separate token: the tool word
+    # there is an argument, so its pattern rewrites
+    (
+        "eval sed -e 's|/usr/lib64/foo|x|' file",
+        "eval sed -e 's|%{_libdir}/foo|x|' file",
+    ),
+    # an escaped quote inside the eval argument, or an unterminated
+    # one, changes nothing: the paths inside still rewrite
+    (
+        'eval "sed \\"s|/usr/lib64|/x|\\" file"',
+        'eval "sed \\"s|%{_prefix}/lib64|/x|\\" file"',
+    ),
+    (
+        "eval \"sed 's|/usr/lib64|/x|' file",
+        "eval \"sed 's|%{_prefix}/lib64|/x|' file",
+    ),
+    # an escaped delimiter inside a bracket expression does not end
+    # it, so a path-like member stays literal
+    (
+        "sed 's|[\\/usr]/x|' file",
+        "sed 's|[\\/usr]/x|' file",
+    ),
+    # a -c / -S string is not inspected: the paths inside it rewrite
+    (
+        'bash -lc "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -lc "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    (
+        'env -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -S "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    # a -c string is not inspected, so a tool word inside it
+    # rewrites its pattern like any other path
+    (
+        'bash -c "echo "\'sed -e s|/usr/lib64/foo|x| file\'',
+        'bash -c "echo "\'sed -e s|%{_libdir}/foo|x| file\'',
+    ),
+    # no -c / -S after the options: the paths still rewrite
+    (
+        'bash -o pipefail /usr/share/doc',
+        'bash -o pipefail %{_datadir}/doc',
+    ),
+    (
+        'bash --login /usr/share/doc',
+        'bash --login %{_datadir}/doc',
+    ),
+    (
+        'env FOO=bar echo /usr/share/doc',
+        'env FOO=bar echo %{_datadir}/doc',
+    ),
+]
+
+
+@pytest.mark.parametrize(('line', 'expected'), SED_GREP_PATTERNS)
+def test_sed_grep_pattern_keeps_paths_literal(
+    default_options: Callable[..., dict[str, Any]], line: str, expected: str
+) -> None:
+    """Paths inside a sed/grep match pattern stay literal in full mode."""
+    assert _cleaned_line(default_options, False, line) == expected
+
+
+def test_sed_grep_pattern_trailing_whitespace(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """Trailing whitespace after the pattern does not break the shield."""
+    section = _section(default_options, set())
+    assert section.replace_known_dirs("grep '/usr/share/doc' ") == "grep '/usr/share/doc' "
+
+
+def test_sed_grep_pattern_macro_command_spelling(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """The %{__sed} macro spelling takes the same shield."""
+    section = _section(default_options, set())
+    assert (
+        section.replace_known_dirs("%{__sed} -i 's|/usr/share/doc|x|' file")
+        == "%{__sed} -i 's|/usr/share/doc|x|' file"
+    )
+
+
+# A continued invocation shields the pattern on the next line; a
+# continued line that is not an invocation scans its words as
+# arguments, so a tool word there is an argument and its pattern
+# rewrites (gh#541).
+CONTINUATION_CASES = [
+    # the pattern continues on the next line
+    (
+        ["sed -i -e 's|/usr/lib|y|' \\", "  -e 's|/usr/share|z|' file"],
+        ["sed -i -e 's|/usr/lib|y|' \\", "  -e 's|/usr/share|z|' file"],
+    ),
+    # an option value continues on the next line
+    (
+        ['sed -i \\', "  's|/usr/lib64|x|' file"],
+        ['sed -i \\', "  's|/usr/lib64|x|' file"],
+    ),
+    (
+        ['sed -e \\', "  's|/usr/share/doc|x|' file"],
+        ['sed -e \\', "  's|/usr/share/doc|x|' file"],
+    ),
+    (
+        ['grep -m \\', "  1 '/usr/share/doc' file"],
+        ['grep -m \\', "  1 '/usr/share/doc' file"],
+    ),
+    # a blank line ends the command: the pending value is lost, so
+    # the pattern on the line after it is a bare word and rewrites
+    (
+        ['sed -e \\', '', "  's|/usr/share/doc|x|' file"],
+        ['sed -e \\', '', "  's|%{_datadir}/doc|x|' file"],
+    ),
+    # a blank line ends the command, so a tool word after it starts
+    # a fresh invocation and its pattern stays literal
+    (
+        ['./configure \\', '', "sed -i 's|/usr/lib|x|' /usr/share/doc/f"],
+        ['./configure \\', '', "sed -i 's|/usr/lib|x|' %{_datadir}/doc/f"],
+    ),
+    # a continuation with no pending invocation: the next line is
+    # arguments, so a plain path rewrites and a tool word there is
+    # an argument, not a command
+    (
+        ['make install \\', '  DESTDIR=/usr/share/doc'],
+        ['make install \\', '  DESTDIR=%{_datadir}/doc'],
+    ),
+    (
+        ['make install \\', "  grep '/usr/share/doc' file"],
+        ['make install \\', "  grep '%{_datadir}/doc' file"],
+    ),
+    (
+        ['echo foo \\', "  grep '/usr/share/doc' file"],
+        ['echo foo \\', "  grep '%{_datadir}/doc' file"],
+    ),
+    # an even run of trailing backslashes is an escaped backslash,
+    # not a continuation: the next line is a new command, and its
+    # pattern stays literal
+    (
+        ['echo foo \\\\', "  grep '/usr/share/doc' file"],
+        ['echo foo \\\\', "  grep '/usr/share/doc' file"],
+    ),
+    # a continuation split after a prefix still leaves the next line
+    # expecting a command
+    (
+        ['if \\', "  grep '/usr/share/doc' file; then"],
+        ['if \\', "  grep '/usr/share/doc' file; then"],
+    ),
+    (
+        ['FOO=bar \\', "  grep '/usr/share/doc' file"],
+        ['FOO=bar \\', "  grep '/usr/share/doc' file"],
+    ),
+    (
+        ['! \\', "  grep '/usr/share/doc' file"],
+        ['! \\', "  grep '/usr/share/doc' file"],
+    ),
+    # a continuation split after a bare wrapper leaves the next line
+    # expecting a command, so the tool word there is a command and
+    # its pattern stays literal; an option or other word between
+    # the wrapper and the tool leaves it an argument
+    (
+        ['sudo \\', "  grep '/usr/share/doc' file"],
+        ['sudo \\', "  grep '/usr/share/doc' file"],
+    ),
+    (
+        ['sudo -u \\', "  root grep '/usr/share/doc' file"],
+        ['sudo -u \\', "  root grep '%{_datadir}/doc' file"],
+    ),
+    (
+        ['xargs --max-args \\', "  2 sed 's|/usr/share/a|x|' file"],
+        ['xargs --max-args \\', "  2 sed 's|%{_datadir}/a|x|' file"],
+    ),
+    # an operator first on the continued line ends the arguments:
+    # the tool word after it is a command again
+    (
+        ['sudo \\', "  ; grep '/usr/share/doc' file"],
+        ['sudo \\', "  ; grep '/usr/share/doc' file"],
+    ),
+    # a line holding only the continuation backslash keeps the
+    # arguments state for the next line too
+    (
+        ['sudo \\', '\\', "  grep '/usr/share/doc' /usr/share/doc/file"],
+        ['sudo \\', '\\', "  grep '/usr/share/doc' %{_datadir}/doc/file"],
+    ),
+    # a file before the tool word on the continued line rewrites too
+    (
+        ['xargs -a \\', "  /usr/share/doc/file sed 's|/usr/share/a|x|' file"],
+        ['xargs -a \\', "  %{_datadir}/doc/file sed 's|%{_datadir}/a|x|' file"],
+    ),
+    # an operator at the end of a line leaves the next line expecting
+    # a command as well
+    (
+        ['foo; \\', "  grep '/usr/share/doc' file"],
+        ['foo; \\', "  grep '/usr/share/doc' file"],
+    ),
+    # a fresh invocation after a finished continuation shields again
+    (
+        ["grep '/usr/share/doc' file"],
+        ["grep '/usr/share/doc' file"],
+    ),
+    # a double-quoted substitution continued on the next line is not
+    # a command: the paths on both lines rewrite, except the tool
+    # word after an operator on the continued line, which is a
+    # command again, so its pattern stays literal
+    (
+        [
+            'export CFLAGS="$(echo | sed \'s|/usr/lib64|/x|\')" \\',
+            '  /usr/share/doc',
+        ],
+        [
+            'export CFLAGS="$(echo | sed \'s|%{_prefix}/lib64|/x|\')" \\',
+            '  %{_datadir}/doc',
+        ],
+    ),
+    (
+        [
+            'export CFLAGS="$(echo | sed \'s|/usr/lib64|/x|\')" \\',
+            "  /usr/share/doc ; grep '/usr/share/doc' file",
+        ],
+        [
+            'export CFLAGS="$(echo | sed \'s|%{_prefix}/lib64|/x|\')" \\',
+            "  %{_datadir}/doc ; grep '/usr/share/doc' file",
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize(('lines', 'expected'), CONTINUATION_CASES)
+def test_sed_grep_pattern_continuation_lines(
+    default_options: Callable[..., dict[str, Any]],
+    lines: list[str],
+    expected: list[str],
+) -> None:
+    """A sed/grep invocation continued with a backslash shields the pattern."""
+    section = _section(default_options, set())
+    assert [section.replace_known_dirs(line) for line in lines] == expected
+
+
+def test_sed_regex_spans_bracket_expression() -> None:
+    """
+    A '/' inside a [...] bracket expression does not end the regex.
+
+    The regex of s/[/]/... is [/], so its span ends after the
+    delimiter following it; a ']' first (or after '[^') is a
+    literal member, and an unterminated bracket expression leaves
+    the script unparseable (gh#541).
+    """
+    assert sed_regex_spans('s/[/]/x/') == [(0, 6)]
+    assert sed_regex_spans('s/[/]a/b/') == [(0, 7)]
+    assert sed_regex_spans('s/[^/]x/y/') == [(0, 8)]
+    assert sed_regex_spans('s/[]/]a/b/') == [(0, 8)]
+    # an escaped delimiter inside the bracket expression is a
+    # literal member, not the end of the regex
+    assert sed_regex_spans('s/[\\/]/x/') == [(0, 7)]
+    assert sed_regex_spans('s/[\\/usr]/x/') == [(0, 10)]
+    assert sed_regex_spans('/[/]/d') == [(0, 5)]
+    assert sed_regex_spans('s/[/a/b/') is None
+    # the delegate's probe string is unparseable as a whole (the
+    # flags 'lib' are invalid and the trailing '/' starts an
+    # unterminated command), so the caller shields the whole
+    # script; the regex span proper is (0, 7)
+    assert sed_regex_spans('s/[/]a/usr/lib/foo/y/') is None
 
 
 def _check(default_options: Callable[..., dict[str, Any]]) -> RpmCheck:
