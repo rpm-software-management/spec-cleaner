@@ -125,7 +125,7 @@ def process_args(argv: list[str]) -> dict[str, Any]:
         '-t',
         '--tex',
         action='store_true',
-        help='convert dependencies to their tex() counterparts, requires verification of the output afterwards.',
+        help='convert dependencies to their tex() counterparts (only packages mapping to a single file), requires verification of the output afterwards.',
     )
     parser.add_argument(
         '-v',

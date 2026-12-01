@@ -301,6 +301,7 @@ class TestCompare:
         [
             ('pkgconfrequires.spec', 'out', {'pkgconfig': False}),
             ('tex.spec', 'tex', {'tex': True}),
+            ('tex-multifile.spec', 'tex', {'tex': True}),
             ('perl.spec', 'perl', {'perl': True}),
             ('perl-nonperl.spec', 'perl', {'perl': True}),
             (
