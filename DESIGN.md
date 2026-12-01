@@ -99,7 +99,9 @@ debugging "works on my machine" differences:
   unbraced form would merge the suffix into the macro name, and so
   does a use followed by the closing quote of the value it sits in.
   A use glued to a delimiter or closing a line takes no arguments in
-  either spelling and does not keep its braces.
+  either spelling and does not keep its braces. A bare `%cargo_build` /
+  `%cargo_test` with arguments gains the `--` separator (gh#540): rpm
+  would otherwise parse the arguments as the macro's options.
 - **`RpmPreamble` is the complex core.** It handles multi-line
   `%define`/`%global` bodies and continued `%if` lines, conditional
   blocks, and dependency tokenization via `DependencyParser`; subpackage
