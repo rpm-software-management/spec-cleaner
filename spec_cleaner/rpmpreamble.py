@@ -472,6 +472,12 @@ class RpmPreamble(Section):
         # The same if we do not have a match
         if token.name == 'pkgconfig' or token.name not in conversions:
             return token
+        # a bare 'perl' dependency must not expand into every module the
+        # interpreter ships (#549): the perl: table entry lists them all,
+        # so converting it emits hundreds of perl() lines. The plain
+        # dependency is what the spec means, the interpreter spec included.
+        if brackety == 'perl' and token.name == 'perl':
+            return token
         else:
             # first split the data
             convers_list = conversions[token.name].split()
