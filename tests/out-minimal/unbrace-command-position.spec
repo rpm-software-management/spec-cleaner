@@ -13,13 +13,17 @@ Braced argument-taking macros followed by options keep their braces.
 
 %build
 %{cargo_build} --locked -p foo
+%cargo_build --locked -p foo
 %cargo_build
+%cargo_build -- -p foo
 
 %install
 %{cargo_install} --no-default-features
+%cargo_install -p foo
 
 %check
 %{cargo_test} -p foo
+%cargo_test -p foo
 %{?with_check:%{cargo_test} -p bar}
 
 %files

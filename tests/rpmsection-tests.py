@@ -498,6 +498,51 @@ def test_embrace_command_positions(
     assert _cleaned_line(default_options, False, line) == expected
 
 
+BARE_CARGO_ARGS = [
+    # a bare %cargo_build / %cargo_test with arguments behind it is
+    # broken rpm: the tokens are parsed as the macro's options, so the
+    # -- separator is inserted and the rest becomes the macro's
+    # positional arguments (gh#540)
+    ('%cargo_build -p foo', '%cargo_build -- -p foo'),
+    ('%cargo_test -p foo', '%cargo_test -- -p foo'),
+    ('%cargo_build --locked -p foo', '%cargo_build -- --locked -p foo'),
+    # macro and quoted arguments gain the separator too
+    ('%cargo_build %{args}', '%cargo_build -- %{args}'),
+    ('%cargo_build "--features foo"', '%cargo_build -- "--features foo"'),
+    # the separator is not duplicated, and a use with no arguments
+    # behind it stays as it is
+    ('%cargo_build -- -p foo', '%cargo_build -- -p foo'),
+    ('%cargo_test -- -p foo', '%cargo_test -- -p foo'),
+    ('%cargo_build', '%cargo_build'),
+    ('%cargo_build --', '%cargo_build --'),
+    # the same holds mid-line and in the body of a conditional macro
+    ('FOO=1 %cargo_build -p foo', 'FOO=1 %cargo_build -- -p foo'),
+    ('%{?with_check:%cargo_test -p foo}', '%{?with_check:%cargo_test -- -p foo}'),
+    # siblings taking real options keep their bare arguments
+    ('%cargo_install -p foo', '%cargo_install -p foo'),
+    # a comment is not a command line
+    ('# %cargo_build -p foo', '# %cargo_build -p foo'),
+]
+
+
+@pytest.mark.parametrize(('line', 'expected'), BARE_CARGO_ARGS)
+def test_bare_cargo_args(
+    default_options: Callable[..., dict[str, Any]], line: str, expected: str
+) -> None:
+    """Bare cargo build/test uses gain the -- separator before their arguments."""
+    assert _cleaned_line(default_options, False, line) == expected
+
+
+def test_bare_cargo_args_line_continuation(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """A bare cargo use split over two lines still gains the separator."""
+    section = _section(default_options, set())
+    section.add('%cargo_build \\')
+    section.add('-p foo')
+    assert section.lines == ['%cargo_build -- \\', '-p foo']
+
+
 EMBRACE_GLUED_KEYWORDS = [
     # a braced use of a plain keyword glued to a word character keeps
     # its braces: the unbraced form would merge the suffix into the

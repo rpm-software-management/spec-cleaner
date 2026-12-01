@@ -94,6 +94,20 @@ _RE_LUA_OPENER = re.compile(r'(?<!%)%\{lua\s*:|(?<!%)%lua(?=\s)')
 # Section.embrace_macros; the index refers to that call's shield list
 _RE_SHIELDED = re.compile(r'\x00(\d+)\x00')
 
+# a bare %cargo_build / %cargo_test followed by arguments on the line.
+# Both macros are defined with an empty parameter list and a body ending
+# in %* (openSUSE cargo-packaging macros.cargo), so rpm parses the tokens
+# behind the bare use as the macro's options and dies on the first dash
+# ('Unknown option - in cargo_build()'); the braced use takes no
+# arguments, so its tokens stay on the command line instead. The
+# separator form is the fix: rpm stops the option parsing at the -- and
+# the rest becomes the positional arguments the body appends (gh#540).
+# A use already carrying the standalone -- separator is left alone, and
+# so is a use with no arguments behind it. Only these two macros are
+# covered: siblings like %cargo_install take real options (-p), so their
+# bare arguments must not gain a separator.
+_RE_BARE_CARGO_ARGS = re.compile(r'(?<!%)%(cargo_build|cargo_test)(?=\s+(?!--(?:\s|$))\S)')
+
 # the program argument of awk(1) (gawk, mawk); its %-forms (regex
 # literals matching spec text like %lang(...), printf formats,
 # strftime formats) belong to awk, not to rpm (gh#524). The 'option'
@@ -645,6 +659,10 @@ class Section:
 
         # and replace back known keywords to braceless state again
         sp[0] = self.reg.re_unbrace_keywords.sub(r'%\1', sp[0])
+        # a bare cargo build/test use with arguments behind it is broken
+        # rpm: the tokens are parsed as the macro's options, so give them
+        # the -- separator the braced use does not need (gh#540)
+        sp[0] = _RE_BARE_CARGO_ARGS.sub(r'%\1 --', sp[0])
         # re-create the line back
         result = '#'.join(sp)
         # a shield may wrap text holding an earlier placeholder; each pass unwraps one level
