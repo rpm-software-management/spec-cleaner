@@ -290,7 +290,8 @@ class Section:
         The value without its trailing comment.
 
         A `#` (or `%dnl`) only starts a comment outside every `%{...}`
-        and `%(...)` body; inside a macro body it is body text.
+        and `%(...)` body; inside a macro body it is body text. A `#`
+        inside single or double quotes is string text, not a comment.
         """
         start = trailing_comment_start(value)
         return value if start < 0 else value[:start].rstrip()

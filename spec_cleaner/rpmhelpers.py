@@ -491,7 +491,8 @@ def trailing_comment_start(value: str, *, skip_pragma: bool = False) -> int:
     Find where a trailing comment starts, outside every %{...} and %(...) body.
 
     A `#` starts a comment at the start or after a blank, a `%dnl` anywhere; inside
-    a macro body either is body text. The comment starts at the earlier marker.
+    a macro body either is body text, and inside single or double quotes a `#` is
+    string text. The comment starts at the earlier marker.
 
     Args:
         value: A string representing the text to scan.
@@ -510,19 +511,37 @@ def trailing_comment_start(value: str, *, skip_pragma: bool = False) -> int:
         index = value.find('%dnl', index + 1)
     # a %dnl inside a # comment is comment text, and a # after %dnl is inside it
     end = dnl_idx if dnl_idx >= 0 else len(value)
-    for i in range(end):
-        if value[i] != '#':
+    # a '#' inside single or double quotes is string text, not a comment
+    # start, so a macro use after it on the same line is not lost (#549).
+    # A quote only opens outside a macro body; inside one it is body text.
+    quote: str | None = None
+    i = 0
+    while i < end:
+        char = value[i]
+        if char == '\\':
+            # an escaped character never opens or closes a quote
+            i += 2
             continue
-        if (
-            skip_pragma
-            and i == 0
-            and value.lower().startswith(
-                ('#!buildrequires:', '#!buildconflicts:', '#!buildignore:')
-            )
-        ):
-            continue
-        if (i == 0 or value[i - 1] in ' \t') and open_macro_bodies(value[:i]) == (0, 0):
-            return i
+        if quote is not None:
+            if char == quote:
+                quote = None
+        elif char in '\'"' and open_macro_bodies(value[:i]) == (0, 0):
+            quote = char
+        elif char == '#':
+            if (
+                quote is None
+                and (i == 0 or value[i - 1] in ' \t')
+                and open_macro_bodies(value[:i]) == (0, 0)
+                and not (
+                    skip_pragma
+                    and i == 0
+                    and value.lower().startswith(
+                        ('#!buildrequires:', '#!buildconflicts:', '#!buildignore:')
+                    )
+                )
+            ):
+                return i
+        i += 1
     return dnl_idx
 
 

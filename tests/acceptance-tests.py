@@ -309,6 +309,8 @@ class TestCompare:
                 {'perl': True, 'minimal': True, 'pkgconfig': True},
             ),
             ('perl-module-dep.spec', 'perl', {'perl': True}),
+            ('perl-bare.spec', 'perl', {'perl': True}),
+            ('perl-quoted-macro.spec', 'perl', {'perl': True}),
             ('cmake.spec', 'cmake', {'cmake': True}),
             ('buildignore-perl.spec', 'perl', {'perl': True}),
             ('buildignore-tex.spec', 'tex', {'tex': True}),
