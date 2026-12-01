@@ -270,6 +270,21 @@ class TestRpmPreambleElementsOrder:
             'Requires:       zzz-last',
         ]
 
+    def test_flatten_after_duplicate_absorb_keeps_repeated_comment(
+        self, minimal_elements: RpmPreambleElements
+    ) -> None:
+        """Test that a comment repeated above one copy stays repeated."""
+        line = "BuildRequires:  %(rpm -q --queryformat '%{VERSION}' dup)"
+        minimal_elements.items['buildrequires'].append(['# note', '# note', line])
+        minimal_elements.items['buildrequires'].append(['# note', line])
+        minimal_elements.items['requires'].append('Requires:       zzz-last')
+        assert minimal_elements.flatten_output() == [
+            '# note',
+            '# note',
+            line,
+            'Requires:       zzz-last',
+        ]
+
     def test_flatten_after_duplicate_without_comments_keeps_source_order(
         self, minimal_elements: RpmPreambleElements
     ) -> None:

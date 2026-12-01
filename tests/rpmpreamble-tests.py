@@ -1165,17 +1165,19 @@ class TestRpmPreamble:
     def test_macro_in_patch_source_filename_directory_and_url_macro(
         self, preamble: RpmPreamble
     ) -> None:
-        """Test the directory macro flag, the %{url} quiet, and Patch args quiet."""
+        """Test the directory macro flag, the %{url} and %url quiet, and Patch args quiet."""
         lines = [
             'Patch0:         patches/%{version}/fix.patch',
             'Patch1:         %sbt_ivy_artifact process',
             'Source0:        subdir/%{version}/file.tar.gz',
             'Source1:        %{url}/archive/%{version}.tar.gz',
+            'Source2:        %url/archive/%{version}.tar.gz',
         ]
         assert self._flatten(preamble, lines) == [
             self.SOURCE_FIXME,
             'Source0:        subdir/%{version}/file.tar.gz',
             'Source1:        %{url}/archive/%{version}.tar.gz',
+            'Source2:        %{url}/archive/%{version}.tar.gz',
             self.PATCH_FIXME,
             'Patch0:         patches/%{version}/fix.patch',
             'Patch1:         %{sbt_ivy_artifact}',
