@@ -25,5 +25,8 @@ sed -i -e 's|/usr/lib|y|' \
 sed -i \
   's|/usr/lib64|x|' file
 install -D foo /usr/share/doc/foo
+bash -lc 'sed "s|/usr/share/doc|x|" file'
+env -S "sed 's|/usr/share/doc|x|' file"
+bash -c "sed 's|/usr/share/doc|x|' /usr/share/doc/file"
 
 %changelog

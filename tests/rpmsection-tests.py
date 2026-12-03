@@ -8,7 +8,17 @@ from spec_cleaner.rpmcheck import RpmCheck
 from spec_cleaner.rpmcleaner import RpmSpecCleaner
 from spec_cleaner.rpmregexp import Regexp
 from spec_cleaner.rpmsection import Section
-from spec_cleaner.rpmshellscan import sed_regex_spans
+from spec_cleaner.rpmshellscan import (
+    _ENV_DIALECT,
+    _SHELL_DIALECT,
+    _attached_value_is_complete,
+    _closing_quote_end,
+    _lex,
+    _LexerDialect,
+    _pending_quote,
+    sed_regex_spans,
+    shield_sed_grep_patterns,
+)
 
 
 def _section(default_options: Callable[..., dict[str, Any]], defined_macros: set[str]) -> Section:
@@ -806,20 +816,648 @@ SED_GREP_PATTERNS = [
         "sed 's|[\\/usr]/x|' file",
         "sed 's|[\\/usr]/x|' file",
     ),
-    # a -c / -S string is not inspected: the paths inside it rewrite
+    # a -c / -S command string is scanned like a command line: a
+    # tool hidden inside one has its pattern shielded (gh#557).
+    # Short options cluster, so -lc and -ec reach the -c.
     (
         'bash -lc "sed \'s|/usr/lib64/foo|x|\' file"',
-        'bash -lc "sed \'s|%{_libdir}/foo|x|\' file"',
+        'bash -lc "sed \'s|/usr/lib64/foo|x|\' file"',
     ),
     (
-        'env -S "sed \'s|/usr/lib64/foo|x|\' file"',
-        'env -S "sed \'s|%{_libdir}/foo|x|\' file"',
+        'sh -ec "sed \'s|/usr/lib64/foo|x|\' file"',
+        'sh -ec "sed \'s|/usr/lib64/foo|x|\' file"',
     ),
-    # a -c string is not inspected, so a tool word inside it
-    # rewrites its pattern like any other path
+    (
+        'bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'sh -c "grep \'/usr/share/doc\' file"',
+        'sh -c "grep \'/usr/share/doc\' file"',
+    ),
+    (
+        'bash -c "grep -e \'/usr/share/doc\' file"',
+        'bash -c "grep -e \'/usr/share/doc\' file"',
+    ),
+    (
+        'sh -x -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'sh -x -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # a long option resolves by getopt_long abbreviation for env
+    # only; a shell's long options match exactly, and a
+    # value-taking option consumes its value attached or separate
+    (
+        'bash --login -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash --login -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash --debug -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash --debug -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash -o pipefail -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -o pipefail -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # bash -O takes a shopt value, so -c is still found
+    (
+        'bash -O extglob -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -O extglob -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # -c is a flag, not a value-taking option: options may follow
+    # it, and the command string is the first operand left after
+    # the options are parsed, or the one after -- (gh#557)
+    (
+        'bash -c -x "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -c -x "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'sh -c -e "sed \'s|/usr/lib64/foo|x|\' file"',
+        'sh -c -e "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'sh -c -- "sed \'s|/usr/lib64/foo|x|\' file"',
+        'sh -c -- "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # zsh -b ends option processing, like --: the -c after it is a
+    # script file, not a command string, so the pattern inside still
+    # rewrites
+    (
+        'zsh -b -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'zsh -b -c "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    # but dash and ksh take -b as the notify flag, so the -c after
+    # it is still an option and its command string is scanned
+    (
+        'dash -b -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'dash -b -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'ksh -b -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'ksh -b -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'mksh -b -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'mksh -b -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # but a -b after -c still leaves the command string to be scanned
+    (
+        'zsh -c -b "sed \'s|/usr/lib64/foo|x|\' file"',
+        'zsh -c -b "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # a -b after -c with no value ends the options there, so a tool
+    # after the next command boundary is still scanned
+    (
+        "zsh -c -b; grep '/usr/share/doc' file",
+        "zsh -c -b; grep '/usr/share/doc' file",
+    ),
+    (
+        'bash -c -o pipefail "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -c -o pipefail "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash -co pipefail "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -co pipefail "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash -cl "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -cl "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # a shell's +o/+O are options too, so -c is still found
+    (
+        'bash +O extglob -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash +O extglob -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash +o posix -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash +o posix -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash +Oextglob -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash +Oextglob -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash -opipefail -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -opipefail -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash --rcfile /etc/bashrc -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash --rcfile %{_sysconfdir}/bashrc -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash --rcfile=/etc/bashrc -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash --rcfile=%{_sysconfdir}/bashrc -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # a shell's long options match exactly: --rcf is not --rcfile,
+    # so /etc/bashrc is the script file and the -c string is missed
+    (
+        'bash --rcf /etc/bashrc -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash --rcf %{_sysconfdir}/bashrc -c "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    # zsh --emulate takes a value, so the -c after it is still found;
+    # ksh --rc is a flag, not an abbreviation of --rcfile, so the -c
+    # after it is still found too
+    (
+        'zsh --emulate sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'zsh --emulate sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'zsh --emulate=sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'zsh --emulate=sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # zsh --emu is not --emulate either, so sh is the script file
+    # and the -c string is missed
+    (
+        'zsh --emu sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'zsh --emu sh -c "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    (
+        'ksh --rc -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'ksh --rc -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # an unknown or ambiguous long option is a flag, so a -c after
+    # it is still found; a unique abbreviation of a value-taking
+    # long option consumes the next token as its value instead
+    (
+        'bash --bogus -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash --bogus -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash --in -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash --in -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --u -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --u -S "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    # the -c value may be single-quoted; a value attached to -c is
+    # not valid (bash -c"..." fails with `invalid option`), so the
+    # pattern inside it rewrites
+    (
+        'bash -c"sed \'s|/usr/lib64/foo|x|\' file"',
+        'bash -c"sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    (
+        'sh -c \'sed "s|/usr/lib64|/x|" file\'',
+        'sh -c \'sed "s|/usr/lib64|/x|" file\'',
+    ),
+    (
+        'bash -lc \'grep "/usr/share/doc" file\'',
+        'bash -lc \'grep "/usr/share/doc" file\'',
+    ),
+    # the sh family, a path to the shell, and a macro spelling
+    (
+        'dash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'dash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'ksh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'ksh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # ksh -R takes a filename (the cross-reference database), so
+    # it consumes its value like -o/-O; -R with -c is not a form
+    # ksh runs, but the value handling is the safe direction
+    (
+        'ksh -R xref.db -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'ksh -R xref.db -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'ksh -Rxref.db -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'ksh -Rxref.db -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'zsh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'zsh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'ash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'ash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'mksh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'mksh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '/bin/sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '/bin/sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '/usr/bin/bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{_bindir}/bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '%{_bindir}/sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{_bindir}/sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        './sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        './sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '%{__sh} -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{__sh} -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '%{__bash} -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{__bash} -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '%__sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{__sh} -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '"bash" -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '"bash" -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # a path component that merely ends in the shell name is a
+    # file, not a command: the pattern inside still rewrites
+    (
+        '/usr/share/sh -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{_datadir}/sh -c "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    # only the hidden tool's pattern is shielded: a real path
+    # elsewhere on the line still rewrites
+    (
+        'bash -c "sed \'s|/usr/lib64/foo|x|\' /usr/share/doc/file"',
+        'bash -c "sed \'s|/usr/lib64/foo|x|\' %{_datadir}/doc/file"',
+    ),
+    # a double-quoted -c string with escaped quotes: the pattern stays
+    # literal and the file path inside the string still rewrites
+    (
+        'bash -c "sed \\"s|/usr/share/doc|x|\\" /usr/share/doc/file"',
+        'bash -c "sed \\"s|/usr/share/doc|x|\\" %{_datadir}/doc/file"',
+    ),
+    # a backslash before any other character in a double-quoted -c
+    # string stays literal, and the pattern still shields
+    (
+        'bash -c "sed \'s|\\n/usr/lib64/foo|x|\' file"',
+        'bash -c "sed \'s|\\n/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash -c "sed \'s|/usr/lib64/foo|x|\' file" /usr/share/doc',
+        'bash -c "sed \'s|/usr/lib64/foo|x|\' file" %{_datadir}/doc',
+    ),
+    (
+        'echo /usr/share/doc; bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'echo %{_datadir}/doc; bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'bash -c sed /usr/share/doc',
+        'bash -c sed %{_datadir}/doc',
+    ),
+    # a -c string is inspected, but a tool word inside it that is
+    # an argument is not a command: its pattern still rewrites
     (
         'bash -c "echo "\'sed -e s|/usr/lib64/foo|x| file\'',
         'bash -c "echo "\'sed -e s|%{_libdir}/foo|x| file\'',
+    ),
+    # the command string holds a command list: a second invocation
+    # after an operator shields its pattern too, and so does a
+    # nested shell -c
+    (
+        "bash -c \"sed 's|/usr/lib64/foo|x|' file; grep '/usr/share/doc' file2\"",
+        "bash -c \"sed 's|/usr/lib64/foo|x|' file; grep '/usr/share/doc' file2\"",
+    ),
+    (
+        'bash -c "bash -c \'sed \\"s|/usr/lib64|/x|\\" file\'"',
+        'bash -c "bash -c \'sed \\"s|/usr/lib64|/x|\\" file\'"',
+    ),
+    # a shell after a wrapper or a prefix, and after find -exec
+    (
+        'sudo bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'sudo bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'FOO=bar bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'FOO=bar bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'find . -exec bash -c \'sed "s|/usr/lib64|/x|" file\' {} \\;',
+        'find . -exec bash -c \'sed "s|/usr/lib64|/x|" file\' {} \\;',
+    ),
+    # a -c with no value, and -- ending the options: there is no
+    # command string, so the scan continues after it
+    (
+        "bash -c; grep '/usr/share/doc' file",
+        "bash -c; grep '/usr/share/doc' file",
+    ),
+    (
+        "bash -c --; grep '/usr/share/doc' file",
+        "bash -c --; grep '/usr/share/doc' file",
+    ),
+    (
+        "bash -o; grep '/usr/share/doc' file",
+        "bash -o; grep '/usr/share/doc' file",
+    ),
+    (
+        "bash --rcfile; grep '/usr/share/doc' file",
+        "bash --rcfile; grep '/usr/share/doc' file",
+    ),
+    (
+        "bash ; grep '/usr/share/doc' file",
+        "bash ; grep '/usr/share/doc' file",
+    ),
+    (
+        'bash -- -c \'sed "s|/usr/lib64|/x|" file\'',
+        'bash -- -c \'sed "s|%{_prefix}/lib64|/x|" file\'',
+    ),
+    (
+        'bash -lx /usr/share/doc',
+        'bash -lx %{_datadir}/doc',
+    ),
+    (
+        "grep '/usr/share/doc' file; bash -l",
+        "grep '/usr/share/doc' file; bash -l",
+    ),
+    (
+        "grep '/usr/share/doc' file; bash -lc \\",
+        "grep '/usr/share/doc' file; bash -lc \\",
+    ),
+    (
+        "grep '/usr/share/doc' file; bash \\",
+        "grep '/usr/share/doc' file; bash \\",
+    ),
+    # an env -S / --split-string value is a command line of its
+    # own; assignments and options before it are env's, not the
+    # command's
+    (
+        'env -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # an unquoted script inside -S splits on whitespace only: | ; &
+    # are literal characters, not operators, so the pattern stays
+    # whole and a path after it still rewrites (gh#557)
+    (
+        "env -S 'sed s|/usr/lib64/x|y|g file'",
+        "env -S 'sed s|/usr/lib64/x|y|g file'",
+    ),
+    (
+        "env -S 'grep a;b /usr/share/doc'",
+        "env -S 'grep a;b %{_datadir}/doc'",
+    ),
+    (
+        "env -S 'grep a&b /usr/share/doc'",
+        "env -S 'grep a&b %{_datadir}/doc'",
+    ),
+    (
+        'env -S \'sed "s|/usr/lib64/x|y|g" file\'',
+        'env -S \'sed "s|/usr/lib64/x|y|g" file\'',
+    ),
+    # an escaped quote inside a single-quoted -S segment does not
+    # end it, so the pattern stays whole (gh#557)
+    (
+        "env -S \"sed 's|it\\'s /usr/lib64/x|y|' file\"",
+        "env -S \"sed 's|it\\'s /usr/lib64/x|y|' file\"",
+    ),
+    (
+        "env -S \"grep 'it\\'s /usr/share/doc' file\"",
+        "env -S \"grep 'it\\'s /usr/share/doc' file\"",
+    ),
+    # a backslash-escaped quote outside quotes does not open a
+    # quoted segment, so the '\'' idiom stays one word and a path
+    # after it still rewrites (gh#557)
+    (
+        "env -S \"sed 's|it'\\''s /usr/lib64/x|y|' file\"",
+        "env -S \"sed 's|it'\\''s /usr/lib64/x|y|' file\"",
+    ),
+    (
+        'env -S "grep it\\\'s /usr/share/doc file"',
+        'env -S "grep it\\\'s %{_datadir}/doc file"',
+    ),
+    (
+        "bash -c \"sed 's|it'\\''s /usr/lib64/x|y|' file\"",
+        "bash -c \"sed 's|it'\\''s /usr/lib64/x|y|' file\"",
+    ),
+    (
+        'env --split-string "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --split-string "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --split "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --split "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --split-string="sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --split-string="sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env -S"sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -S"sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env -iS "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -iS "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env FOO=bar -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env FOO=bar -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env -i -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -i -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env -u FOO -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -u FOO -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --unset FOO -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --unset FOO -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --unset=FOO -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --unset=FOO -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env -C /tmp -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -C /tmp -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # env -a / --argv0 takes a value, so the -S string is still found
+    (
+        'env -a foo -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env -a foo -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --argv0 foo -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --argv0 foo -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # env --env0-from takes a value, so the -S string is still found
+    (
+        'env --env0-from /tmp/e -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --env0-from /tmp/e -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --env0-from=/tmp/e -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --env0-from=/tmp/e -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env --xyz -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env --xyz -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env FOO=bar bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+        'env FOO=bar bash -c "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        'env -S "bash -c \'sed \\"s|/usr/lib64|/x|\\" file\'"',
+        'env -S "bash -c \'sed \\"s|/usr/lib64|/x|\\" file\'"',
+    ),
+    (
+        'env -S "sed \'s|/usr/lib64/foo|x|\' file" /usr/share/doc',
+        'env -S "sed \'s|/usr/lib64/foo|x|\' file" %{_datadir}/doc',
+    ),
+    # env parses its options before the command, like any wrapper
+    (
+        "env grep '/usr/share/doc' file",
+        "env grep '/usr/share/doc' file",
+    ),
+    (
+        "env FOO=bar grep '/usr/share/doc' file",
+        "env FOO=bar grep '/usr/share/doc' file",
+    ),
+    (
+        "env -i grep '/usr/share/doc' file",
+        "env -i grep '/usr/share/doc' file",
+    ),
+    (
+        "env -iv grep '/usr/share/doc' file",
+        "env -iv grep '/usr/share/doc' file",
+    ),
+    (
+        "env -uFOO grep '/usr/share/doc' file",
+        "env -uFOO grep '/usr/share/doc' file",
+    ),
+    (
+        "env --ignore-environment grep '/usr/share/doc' file",
+        "env --ignore-environment grep '/usr/share/doc' file",
+    ),
+    # env -a / --argv0 takes a value, so grep stays the command
+    (
+        "env -a foo grep '/usr/share/doc' file",
+        "env -a foo grep '/usr/share/doc' file",
+    ),
+    (
+        "env --argv0 foo grep '/usr/share/doc' file",
+        "env --argv0 foo grep '/usr/share/doc' file",
+    ),
+    # --block-signal, --ignore-signal and --default-signal take only
+    # an attached [=SIG], so a bare one never consumes the command
+    (
+        "env --block-signal grep '/usr/share/doc' file",
+        "env --block-signal grep '/usr/share/doc' file",
+    ),
+    (
+        "env --ignore-signal grep '/usr/share/doc' file",
+        "env --ignore-signal grep '/usr/share/doc' file",
+    ),
+    (
+        "env --default-signal grep '/usr/share/doc' file",
+        "env --default-signal grep '/usr/share/doc' file",
+    ),
+    (
+        "env --block-signal=TERM grep '/usr/share/doc' file",
+        "env --block-signal=TERM grep '/usr/share/doc' file",
+    ),
+    (
+        "env -S; grep '/usr/share/doc' file",
+        "env -S; grep '/usr/share/doc' file",
+    ),
+    # an empty -S string holds no command: the next token is
+    # env's command, so a tool there is scanned and its pattern
+    # stays literal
+    (
+        'env -S"" sed \'s|/usr/share/doc|x|\' file',
+        'env -S"" sed \'s|/usr/share/doc|x|\' file',
+    ),
+    (
+        'env -S "" sed \'s|/usr/share/doc|x|\' file',
+        'env -S "" sed \'s|/usr/share/doc|x|\' file',
+    ),
+    (
+        "env --split-string= sed 's|/usr/share/doc|x|' file",
+        "env --split-string= sed 's|/usr/share/doc|x|' file",
+    ),
+    (
+        'env --split-string "" sed \'s|/usr/share/doc|x|\' file',
+        'env --split-string "" sed \'s|/usr/share/doc|x|\' file',
+    ),
+    (
+        "env --split-string; grep '/usr/share/doc' file",
+        "env --split-string; grep '/usr/share/doc' file",
+    ),
+    (
+        "env -u; grep '/usr/share/doc' file",
+        "env -u; grep '/usr/share/doc' file",
+    ),
+    (
+        "env --unset; grep '/usr/share/doc' file",
+        "env --unset; grep '/usr/share/doc' file",
+    ),
+    (
+        "env ; grep '/usr/share/doc' file",
+        "env ; grep '/usr/share/doc' file",
+    ),
+    (
+        "env - grep '/usr/share/doc' file",
+        "env - grep '/usr/share/doc' file",
+    ),
+    (
+        "env -- grep '/usr/share/doc' file",
+        "env -- grep '/usr/share/doc' file",
+    ),
+    (
+        "grep '/usr/share/doc' file; env",
+        "grep '/usr/share/doc' file; env",
+    ),
+    # a value-taking option with no value at the end of the line
+    # ends the command there: the value is missing outright, not
+    # carried to the next line
+    (
+        "grep '/usr/share/doc' file; env -u",
+        "grep '/usr/share/doc' file; env -u",
+    ),
+    (
+        "grep '/usr/share/doc' file; env \\",
+        "grep '/usr/share/doc' file; env \\",
+    ),
+    # an env spelling that is a file, not the command, leaves the
+    # string uninspected; a bin path or macro spelling counts
+    (
+        '/usr/share/env -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{_datadir}/env -S "sed \'s|%{_libdir}/foo|x|\' file"',
+    ),
+    (
+        '/usr/bin/env -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{_bindir}/env -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '"env" -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        '"env" -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '%{__env} -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{__env} -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    (
+        '%__env -S "sed \'s|/usr/lib64/foo|x|\' file"',
+        '%{__env} -S "sed \'s|/usr/lib64/foo|x|\' file"',
+    ),
+    # an empty -c string holds no tool, and an unterminated one
+    # still runs to the end of the word
+    (
+        'bash -c "" ; grep \'/usr/share/doc\' file',
+        'bash -c "" ; grep \'/usr/share/doc\' file',
+    ),
+    (
+        "bash -c \"sed 's|/usr/lib64/foo|x|' file",
+        "bash -c \"sed 's|/usr/lib64/foo|x|' file",
+    ),
+    (
+        'bash -c \'sed "s|/usr/lib64|/x|" file',
+        'bash -c \'sed "s|/usr/lib64|/x|" file',
+    ),
+    (
+        "bash -c \"sed 's|/usr/lib64/foo|x|' file\\",
+        "bash -c \"sed 's|/usr/lib64/foo|x|' file\\",
     ),
     # no -c / -S after the options: the paths still rewrite
     (
@@ -886,6 +1524,207 @@ CONTINUATION_CASES = [
     (
         ['grep -m \\', "  1 '/usr/share/doc' file"],
         ['grep -m \\', "  1 '/usr/share/doc' file"],
+    ),
+    # an env/shell option value continues on the next line: the
+    # next line's first token is that value, not a command, so the
+    # tool after it is still a command and its pattern stays literal
+    (
+        ['env -u FOO -S \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+        ['env -u FOO -S \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['bash -o \\', '  pipefail -c "sed \'s|/usr/share/doc|x|\' file"'],
+        ['bash -o \\', '  pipefail -c "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    # a long option value continues on the next line too, and a
+    # resumed scan may split another value there in turn
+    (
+        ['env --split-string \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+        ['env --split-string \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['env --unset \\', "  FOO grep '/usr/share/doc' f"],
+        ['env --unset \\', "  FOO grep '/usr/share/doc' f"],
+    ),
+    (
+        ['env -u \\', '  FOO -S \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+        ['env -u \\', '  FOO -S \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    # a value split again on the next line is still pending there
+    (
+        ['env -u \\', '  \\', "  FOO grep '/usr/share/doc' f"],
+        ['env -u \\', '  \\', "  FOO grep '/usr/share/doc' f"],
+    ),
+    # a value missing outright (no continuation backslash) ends the
+    # command: the next line is a fresh command and its pattern
+    # stays literal
+    (
+        ['env -u', "  grep '/usr/share/doc' f"],
+        ['env -u', "  grep '/usr/share/doc' f"],
+    ),
+    # a continuation between options resumes the option parse on
+    # the next line, so the -c/-S string there is still scanned
+    (
+        ['bash -l \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+        ['bash -l \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['bash -o pipefail \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+        ['bash -o pipefail \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['bash \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+        ['bash \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['env -i \\', '  -S "sed \'s|/usr/share/doc|x|\' file"'],
+        ['env -i \\', '  -S "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['env -u FOO \\', '  -S "sed \'s|/usr/share/doc|x|\' file"'],
+        ['env -u FOO \\', '  -S "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['bash --rcfile /etc/bashrc \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+        ['bash --rcfile %{_sysconfdir}/bashrc \\', '  -c "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    # a resumed option parse may split another option there in turn
+    (
+        ['bash -l \\', '  -o \\', '  pipefail -c "sed \'s|/usr/share/doc|x|\' file"'],
+        ['bash -l \\', '  -o \\', '  pipefail -c "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    # a continuation backslash attached to the option splits its
+    # value to the next line too
+    (
+        ['bash -o\\', '  pipefail -c "sed \'s|/usr/share/doc|x|\' file"'],
+        ['bash -o\\', '  pipefail -c "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    (
+        ['env -S\\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+        ['env -S\\', '  "sed \'s|/usr/share/doc|x|\' file"'],
+    ),
+    # the same attached continuations, but with the backslash glued
+    # to the option instead of standing alone: the option parse
+    # resumes on the next line all the same (gh#557)
+    (
+        ['bash -l\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -l\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['bash -o\\', 'pipefail -c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -o\\', 'pipefail -c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['bash -opipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -opipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['env -S\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['env -S\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['env --split-string\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['env --split-string\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['env --unset\\', "FOO grep '/usr/share/doc' file"],
+        ['env --unset\\', "FOO grep '/usr/share/doc' file"],
+    ),
+    # the same attached continuation with the value glued on with
+    # '=': the value is the next line's first token
+    (
+        ['env --split-string=\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['env --split-string=\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['env --unset=\\', "FOO grep '/usr/share/doc' file"],
+        ['env --unset=\\', "FOO grep '/usr/share/doc' file"],
+    ),
+    # a long flag with an attached continuation resumes the option
+    # parse on the next line just like a value option does
+    (
+        ['env --ignore-environment\\', "grep '/usr/share/doc' file"],
+        ['env --ignore-environment\\', "grep '/usr/share/doc' file"],
+    ),
+    # a -c seen first ends the scan: the string is not followed, so
+    # the pattern on the next line rewrites (same bound as -c with a
+    # lone backslash)
+    (
+        ['bash -c -l\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c -l\\', '"sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    (
+        ['bash -c -opipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c -opipefail\\', '-c "sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    # the same bound for a long flag after -c
+    (
+        ['bash -c --login\\', '"sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c --login\\', '"sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    # a continuation glued to the option's VALUE, not the option:
+    # the value is on this line and the parse resumes on the next
+    # line all the same (gh#557)
+    (
+        ['bash -o pipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -o pipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['env -u FOO\\', '-S "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['env -u FOO\\', '-S "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['bash --rcfile /etc/bashrc\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash --rcfile %{_sysconfdir}/bashrc\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['env --unset=x\\', '-S "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['env --unset=x\\', '-S "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    # the same bound after -c: the value is consumed, the string is
+    # not followed, so the pattern on the next line rewrites
+    (
+        ['bash -c -o pipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c -o pipefail\\', '-c "sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    (
+        ['bash -c --rcfile /etc/bashrc\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c --rcfile %{_sysconfdir}/bashrc\\', '-c "sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    (
+        ['bash -c --rcfile=/etc/bashrc\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c --rcfile=%{_sysconfdir}/bashrc\\', '-c "sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    # the value itself resumed from the previous line, with a
+    # continuation glued to it: the parse resumes on the next line
+    # all the same (gh#557)
+    (
+        ['bash --rcfile\\', '/etc/bashrc\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash --rcfile\\', '%{_sysconfdir}/bashrc\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['bash -o\\', 'pipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -o\\', 'pipefail\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['env --unset=\\', 'x\\', '-S "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['env --unset=\\', 'x\\', '-S "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    (
+        ['ksh -R\\', '/tmp/xref\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['ksh -R\\', '/tmp/xref\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+    ),
+    # the same bound after -c: the resumed value is consumed, the
+    # string is not followed, so the pattern rewrites
+    (
+        ['bash -c --rcfile\\', '/etc/bashrc\\', '-c "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c --rcfile\\', '%{_sysconfdir}/bashrc\\', '-c "sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    # an -S string split to the next line that is empty there
+    # holds no command either: the token after it is env's command
+    (
+        ['env -S \\', '  "" sed \'s|/usr/share/doc|x|\' file'],
+        ['env -S \\', '  "" sed \'s|/usr/share/doc|x|\' file'],
     ),
     # a blank line ends the command: the pending value is lost, so
     # the pattern on the line after it is a bare word and rewrites
@@ -974,6 +1813,20 @@ CONTINUATION_CASES = [
         ['foo; \\', "  grep '/usr/share/doc' file"],
         ['foo; \\', "  grep '/usr/share/doc' file"],
     ),
+    # a -c string split across a continuation backslash is not
+    # followed to the next line: the pattern there rewrites
+    (
+        ['bash -c \\', '  "sed \'s|/usr/lib64/foo|x|\' file"'],
+        ['bash -c \\', '  "sed \'s|%{_libdir}/foo|x|\' file"'],
+    ),
+    # an env option value split across a continuation backslash
+    # is followed to the next line: the value word is consumed
+    # there, so the tool word after it is a command and its
+    # pattern stays literal
+    (
+        ['env -u \\', "  FOO grep '/usr/share/doc' f"],
+        ['env -u \\', "  FOO grep '/usr/share/doc' f"],
+    ),
     # a fresh invocation after a finished continuation shields again
     (
         ["grep '/usr/share/doc' file"],
@@ -1003,6 +1856,252 @@ CONTINUATION_CASES = [
             "  %{_datadir}/doc ; grep '/usr/share/doc' file",
         ],
     ),
+    # an attached continuation after a value-taking sed/grep option:
+    # the backslash is the continuation marker, not the value, so
+    # the value on the next line is consumed there and the pattern
+    # after it stays literal
+    (
+        ['sed -e\\', "  's|/usr/share/doc|x|' file"],
+        ['sed -e\\', "  's|/usr/share/doc|x|' file"],
+    ),
+    (
+        ['grep -e\\', "  '/usr/share/doc' file"],
+        ['grep -e\\', "  '/usr/share/doc' file"],
+    ),
+    (
+        ['grep --regexp=\\', "  '/usr/share/doc' file"],
+        ['grep --regexp=\\', "  '/usr/share/doc' file"],
+    ),
+    (
+        ['sed --expression=\\', "  's|/usr/share/doc|x|' file"],
+        ['sed --expression=\\', "  's|/usr/share/doc|x|' file"],
+    ),
+    (
+        ['grep -m\\', "  1 '/usr/share/doc' file"],
+        ['grep -m\\', "  1 '/usr/share/doc' file"],
+    ),
+    (
+        ['grep -A\\', "  2 '/usr/share/doc' file"],
+        ['grep -A\\', "  2 '/usr/share/doc' file"],
+    ),
+    (
+        ['grep --max-count=\\', "  1 '/usr/share/doc' file"],
+        ['grep --max-count=\\', "  1 '/usr/share/doc' file"],
+    ),
+    (
+        ['grep --include=\\', "  '*.txt' '/usr/share/doc' file"],
+        ['grep --include=\\', "  '*.txt' '/usr/share/doc' file"],
+    ),
+    # the same attached continuation after --file: the file on the
+    # next line is a file, not a pattern, so it still rewrites
+    (
+        ['grep --file\\', '  /usr/share/doc/patterns'],
+        ['grep --file\\', '  %{_datadir}/doc/patterns'],
+    ),
+    (
+        ['sed --file\\', '  /usr/share/doc/patterns'],
+        ['sed --file\\', '  %{_datadir}/doc/patterns'],
+    ),
+    # an attached continuation after a sed -l count: the count on
+    # the next line is the value, so the script after it is the
+    # pattern and stays literal
+    (
+        ['sed -l\\', "  72 's|/usr/share/doc|x|' file"],
+        ['sed -l\\', "  72 's|/usr/share/doc|x|' file"],
+    ),
+    # an attached non-empty value that is incomplete and continues:
+    # the rest of the value is the next line's first token, so the
+    # pattern after it stays literal there too
+    (
+        ['grep --regexp=pre\\', '  /usr/share/doc file'],
+        ['grep --regexp=pre\\', '  /usr/share/doc file'],
+    ),
+    (
+        ['grep --expression=pre\\', '  /usr/share/doc file'],
+        ['grep --expression=pre\\', '  /usr/share/doc file'],
+    ),
+    # a value that is only partly quoted is incomplete too: the
+    # quoted segment closes mid-value and the rest is unquoted
+    (
+        ["grep --regexp='a'b\\", '  /usr/share/doc file'],
+        ["grep --regexp='a'b\\", '  /usr/share/doc file'],
+    ),
+    (
+        ["sed -e's|pre\\", "  /usr/share/doc|x|' file"],
+        ["sed -e's|pre\\", "  /usr/share/doc|x|' file"],
+    ),
+    (
+        ["grep -e'pre\\", "  /usr/share/doc' file"],
+        ["grep -e'pre\\", "  /usr/share/doc' file"],
+    ),
+    # the same with the value separate from its option
+    (
+        ["sed -e 's|pre\\", "  /usr/share/doc|x|' file"],
+        ["sed -e 's|pre\\", "  /usr/share/doc|x|' file"],
+    ),
+    (
+        ["grep --regexp 'pre\\", "  /usr/share/doc' file"],
+        ["grep --regexp 'pre\\", "  /usr/share/doc' file"],
+    ),
+    # a count option with a non-empty attached value that is
+    # incomplete and continues: the count tail is the value, so
+    # the pattern after it stays literal
+    (
+        ['grep --max-count=1\\', "  2 '/usr/share/doc' file"],
+        ['grep --max-count=1\\', "  2 '/usr/share/doc' file"],
+    ),
+    (
+        ['grep -m1\\', "  2 '/usr/share/doc' file"],
+        ['grep -m1\\', "  2 '/usr/share/doc' file"],
+    ),
+    (
+        ['sed -l72\\', "  5 's|/usr/share/doc|x|' file"],
+        ['sed -l72\\', "  5 's|/usr/share/doc|x|' file"],
+    ),
+    # the same with a separate count value that continues
+    (
+        ["grep --max-count '1\\", "  2 '/usr/share/doc' file"],
+        ["grep --max-count '1\\", "  2 '/usr/share/doc' file"],
+    ),
+    (
+        ['grep -m 1\\', "  2 '/usr/share/doc' file"],
+        ['grep -m 1\\', "  2 '/usr/share/doc' file"],
+    ),
+    # an attached script with a trailing continuation: only the
+    # regex part is shielded, so the replacement still rewrites
+    (
+        ["sed -e's|/usr/share/doc|/usr/lib|'\\", '  file'],
+        ["sed -e's|/usr/share/doc|%{_prefix}/lib|'\\", '  file'],
+    ),
+    # a complete attached value ends the option value there: the
+    # file on the next line still rewrites
+    (
+        ["sed -e's|/usr/share/doc|x|'\\", '  /usr/share/doc'],
+        ["sed -e's|/usr/share/doc|x|'\\", '  %{_datadir}/doc'],
+    ),
+    # an empty attached value shields nothing: the line is unchanged
+    (
+        ['grep --regexp= file'],
+        ['grep --regexp= file'],
+    ),
+    # a pattern split across a continuation whose next line starts
+    # with an operator: the operator is part of the value, not a
+    # command separator, so the path there stays literal
+    (
+        ["grep -e'pre\\", "  |/usr/share/doc' file"],
+        ["grep -e'pre\\", "  |/usr/share/doc' file"],
+    ),
+    (
+        ["grep -e'pre\\", "  ;/usr/share/doc' file"],
+        ["grep -e'pre\\", "  ;/usr/share/doc' file"],
+    ),
+    (
+        ["grep -e'pre\\", "  &/usr/share/doc' file"],
+        ["grep -e'pre\\", "  &/usr/share/doc' file"],
+    ),
+    (
+        ["grep -e'pre\\", "  ||/usr/share/doc' file"],
+        ["grep -e'pre\\", "  ||/usr/share/doc' file"],
+    ),
+    (
+        ["grep --regexp 'pre\\", "  |/usr/share/doc' file"],
+        ["grep --regexp 'pre\\", "  |/usr/share/doc' file"],
+    ),
+    (
+        ["grep --regexp='pre\\", "  |/usr/share/doc' file"],
+        ["grep --regexp='pre\\", "  |/usr/share/doc' file"],
+    ),
+    (
+        ['grep -e"pre\\', '  |/usr/share/doc" file'],
+        ['grep -e"pre\\', '  |/usr/share/doc" file'],
+    ),
+    (
+        # a double-quoted remainder may hold an escaped quote: only
+        # the real closer ends the value
+        ['grep -e"pre\\', '  |/usr/share\\"doc" file'],
+        ['grep -e"pre\\', '  |/usr/share\\"doc" file'],
+    ),
+    (
+        # a quoted value may span a third line: the middle line is
+        # the value whole, and it stays pending there
+        ["grep -e'pre\\", '  |/usr/share\\', "  /doc' file"],
+        ["grep -e'pre\\", '  |/usr/share\\', "  /doc' file"],
+    ),
+    (
+        ["sed -e 's/.*\\", "  |/usr/share/doc/x/' file"],
+        ["sed -e 's/.*\\", "  |/usr/share/doc/x/' file"],
+    ),
+    (
+        ["sed --expression='s|pre\\", "  |/usr/share/doc|x|' file"],
+        ["sed --expression='s|pre\\", "  |/usr/share/doc|x|' file"],
+    ),
+    (
+        # the remainder may span an operator mid-line too: a word
+        # starting the line does not end the value at the next |
+        ["grep -e'pre\\", "  bar|/usr/share/doc' file"],
+        ["grep -e'pre\\", "  bar|/usr/share/doc' file"],
+    ),
+    (
+        ["sed -e 's/.*\\", "  bar|/usr/share/doc/x/' file"],
+        ["sed -e 's/.*\\", "  bar|/usr/share/doc/x/' file"],
+    ),
+    (
+        # an unquoted count value ends at the operator: the bare word
+        # after it is a command, not the pattern, so it rewrites
+        ['grep --max-count=1\\', "  |'/usr/share/doc' file"],
+        ['grep --max-count=1\\', "  |'%{_datadir}/doc' file"],
+    ),
+    (
+        ['grep -m1\\', "  ;'/usr/share/doc' file"],
+        ['grep -m1\\', "  ;'%{_datadir}/doc' file"],
+    ),
+    (
+        # but a second invocation after the operator still scans
+        # fresh, so its pattern stays literal
+        ['grep --max-count=1\\', "  | grep '/usr/share/doc' file"],
+        ['grep --max-count=1\\', "  | grep '/usr/share/doc' file"],
+    ),
+    (
+        ['grep --max-count=1\\', "  ; grep '/usr/share/doc' file"],
+        ['grep --max-count=1\\', "  ; grep '/usr/share/doc' file"],
+    ),
+    (
+        ['grep --regexp=pre\\', "  | grep '/usr/share/doc' file"],
+        ['grep --regexp=pre\\', "  | grep '/usr/share/doc' file"],
+    ),
+    (
+        ['grep -m1\\', "  | grep '/usr/share/doc' file"],
+        ['grep -m1\\', "  | grep '/usr/share/doc' file"],
+    ),
+    (
+        ['grep --max-count=1\\', "  | sed 's|/usr/share/doc|x|' file"],
+        ['grep --max-count=1\\', "  | sed 's|/usr/share/doc|x|' file"],
+    ),
+    (
+        # a quoted count value split across the continuation: the tail
+        # is the next line's first tokens, and the pattern's own
+        # opening quote is not the value's closer
+        ["grep --max-count '1\\", "  |2 '/usr/share/doc' file"],
+        ["grep --max-count '1\\", "  |2 '/usr/share/doc' file"],
+    ),
+    (
+        # an unquoted value ends at the operator: the path after it
+        # is a fresh argument and still rewrites
+        ['grep --regexp=pre\\', '  |/usr/share/doc file'],
+        ['grep --regexp=pre\\', '  |%{_datadir}/doc file'],
+    ),
+    (
+        # a value missing outright ends the command at the operator
+        # even across a continuation: the next line scans fresh
+        ['sed -e \\', "  | grep '/usr/share/doc' file"],
+        ['sed -e \\', "  | grep '/usr/share/doc' file"],
+    ),
+    (
+        # the same for an empty attached value: the operator is a
+        # real pipe there, so the path after it rewrites
+        ['grep --regexp=\\', "  |/usr/share/doc' file"],
+        ['grep --regexp=\\', "  |%{_datadir}/doc' file"],
+    ),
 ]
 
 
@@ -1015,6 +2114,114 @@ def test_sed_grep_pattern_continuation_lines(
     """A sed/grep invocation continued with a backslash shields the pattern."""
     section = _section(default_options, set())
     assert [section.replace_known_dirs(line) for line in lines] == expected
+
+
+def test_attached_value_is_complete_escaped_quote() -> None:
+    """An unterminated double-quoted value ending in an escaped quote is incomplete."""
+    assert _attached_value_is_complete('"foo\\"') is False
+    assert _attached_value_is_complete('"foo"') is True
+    assert _attached_value_is_complete('"foo\\\\"') is True
+    assert _attached_value_is_complete("'foo'") is True
+    assert _attached_value_is_complete('"foo') is False
+
+
+def test_pending_quote() -> None:
+    """The pending quote is the unterminated segment's quote, or None when unquoted."""
+    assert _pending_quote("'pre\\") == "'"
+    assert _pending_quote('"pre\\') == '"'
+    assert _pending_quote('pre') is None
+    assert _pending_quote("'a'b") is None
+    assert _pending_quote("'a'\"b\\") == '"'
+    assert _pending_quote('"foo\\"') == '"'
+    assert _pending_quote("'a'") is None
+
+
+def test_closing_quote_end() -> None:
+    """The closing quote ends the continued value; an escaped one does not."""
+    assert _closing_quote_end("|/usr/share/doc' file", 0, "'") == 16
+    assert _closing_quote_end('|/usr/share\\"doc" file', 0, '"') == 17
+    assert _closing_quote_end('|/usr/share', 0, "'") is None
+
+
+# Lines the lexer must tokenise without losing or duplicating a
+# character: plain words, operators, quotes, escapes, attached and
+# lone continuations, even runs of backslashes, macros, and the
+# env -S strings where |, ; and & are literals, not operators.
+LEXER_ROUND_TRIP_LINES = [
+    "sed -e 's|/usr/lib64/x|y|g' file",
+    'grep -m 1 pattern file',
+    'foo; bar | baz && qux || quux',
+    'a & b',
+    '(subshell)',
+    '`cmd`',
+    '$(cmd)',
+    '"double quoted | ; &"',
+    "'single quoted | ; &'",
+    'escaped\\ space',
+    'a\\|b',
+    'a\\;b',
+    'trailing\\',
+    'trailing\\\\',
+    '\\',
+    'foo \\',
+    "env -S 'sed s|/usr/lib64/x|y|g file'",
+    "%{__sed} -e 's|%{_libdir}|x|' file",
+    '%__sed',
+    '',
+    '   ',
+    '"unterminated',
+    "'unterminated",
+    'a"b"c"d',
+    "a'b'c",
+    '--regexp=foo',
+    '-efoo',
+    '-lc',
+    'foo\\\nbar',
+    'sed -e\\\n  pattern',
+]
+
+
+@pytest.mark.parametrize('line', LEXER_ROUND_TRIP_LINES)
+@pytest.mark.parametrize('dialect', [_SHELL_DIALECT, _ENV_DIALECT])
+def test_lexer_round_trip(line: str, dialect: _LexerDialect) -> None:
+    """
+    The lexer's tokens rejoin to the exact original string.
+
+    Every non-whitespace character is covered exactly once by a
+    token span, plus the backslash at the end of a word carrying a
+    continuation; the whitespace between tokens is the gap between
+    spans, so tokens plus gaps reconstruct the line.
+    """
+    tokens = _lex(line, dialect)
+    covered = [False] * len(line)
+    rejoined: list[str] = []
+    last_end = 0
+    for token in tokens:
+        for pos in range(token.start, token.end):
+            assert not covered[pos]
+            covered[pos] = True
+        if token.continues:
+            assert line[token.end] == '\\'
+            assert not covered[token.end]
+            covered[token.end] = True
+        rejoined.append(line[last_end : token.start])
+        rejoined.append(line[token.start : token.end])
+        if token.continues:
+            rejoined.append('\\')
+        last_end = token.end + (1 if token.continues else 0)
+    rejoined.append(line[last_end:])
+    assert ''.join(rejoined) == line
+    for pos, char in enumerate(line):
+        if not char.isspace():
+            assert covered[pos]
+
+
+def test_shield_sed_grep_patterns_empty_regexp_value() -> None:
+    """An empty --regexp= value shields nothing (gh#557)."""
+    shielded: list[str] = []
+    line, _ = shield_sed_grep_patterns('grep --regexp= file', shielded)
+    assert line == 'grep --regexp= file'
+    assert shielded == []
 
 
 def test_sed_regex_spans_bracket_expression() -> None:
