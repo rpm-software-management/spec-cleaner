@@ -499,9 +499,45 @@ class RpmPreamble(Section):
                 return token
             # then add each pkgconfig to the list
             # print pkgconf_list
+            #
+            # A versioned --pkgconfig conversion copies the constraint
+            # only onto the principal .pc (gh#560): the version numbers
+            # the -devel package, which tracks the principal library,
+            # while a sub-library may version on its own scheme
+            # (libxslt-devel >= 1.1.9 must not constrain
+            # pkgconfig(libexslt), whose .pc is 0.8.x). The principal
+            # is the entry named after the package stem. If no entry
+            # matches the stem the constraint stays on every entry, as
+            # before: those libraries share the package version.
+            # The libjpeg API-version packages are the exception:
+            # libjpeg8-devel and libjpeg62-devel version on the
+            # libjpeg API version (8.x / 62.x) while their .pc files
+            # report the libjpeg-turbo release (3.x), so no pkgconfig()
+            # form can express the constraint and it is dropped rather
+            # than emitted unsatisfiable. A future libjpeg API-version
+            # package needs its -devel name added to this tuple: the
+            # API version and the turbo release are different schemes,
+            # so no general rule can tell them apart.
+            principal: str | None = None
+            drop_version = False
+            if brackety == 'pkgconfig' and token.operator is not None:
+                if token.name in ('libjpeg62-devel', 'libjpeg8-devel'):
+                    drop_version = True
+                elif len(convers_list) > 1:
+                    stem = token.name
+                    if stem.casefold().endswith('-devel'):
+                        stem = stem[: -len('-devel')]
+                    matches = {
+                        entry for entry in convers_list if entry.casefold() == stem.casefold()
+                    }
+                    if len(matches) == 1:
+                        principal = matches.pop()
             for j in convers_list:
                 name = f'{brackety}({j})'
-                converted.append(RpmRequiresToken(name, token.operator, token.version))
+                if drop_version or (principal is not None and j != principal):
+                    converted.append(RpmRequiresToken(name, None, None))
+                else:
+                    converted.append(RpmRequiresToken(name, token.operator, token.version))
         return converted
 
     @staticmethod

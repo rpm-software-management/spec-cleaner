@@ -28,7 +28,7 @@ def token_names(tokens: Sequence[GroupLine]) -> list[str]:
     return names
 
 
-def token_triples(tokens: list[GroupLine]) -> list[tuple[str, str | None, str | None]]:
+def token_triples(tokens: Sequence[GroupLine]) -> list[tuple[str, str | None, str | None]]:
     """(name, operator, version) triples of the parsed dependency tokens."""
     triples = []
     for token in tokens:
@@ -794,6 +794,97 @@ class TestRpmPreamble:
         )
         assert isinstance(converted, list)
         assert token_names(converted) == ['tex(2up.sty)', 'tex(2up.tex)']
+
+    def test_pkgconfig_versions_only_principal_pc(self) -> None:
+        """Test that a versioned --pkgconfig conversion constrains just the principal .pc (gh#560)."""
+        # libxslt-devel >= 1.1.9: libexslt versions on its own 0.8.x
+        # scheme, so only pkgconfig(libxslt) keeps the constraint
+        token = RpmRequiresToken('libxslt-devel', '>=', '1.1.9')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'libxslt-devel': 'libexslt libxslt'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [
+            ('pkgconfig(libexslt)', None, None),
+            ('pkgconfig(libxslt)', '>=', '1.1.9'),
+        ]
+        # the stem match is case-insensitive: Catch2-devel constrains
+        # pkgconfig(catch2) only, not pkgconfig(catch2-with-main)
+        token = RpmRequiresToken('Catch2-devel', '>=', '3.0')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'Catch2-devel': 'catch2 catch2-with-main'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [
+            ('pkgconfig(catch2)', '>=', '3.0'),
+            ('pkgconfig(catch2-with-main)', None, None),
+        ]
+        # an unversioned conversion stays unversioned everywhere
+        token = RpmRequiresToken('libxslt-devel')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'libxslt-devel': 'libexslt libxslt'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [
+            ('pkgconfig(libexslt)', None, None),
+            ('pkgconfig(libxslt)', None, None),
+        ]
+        # a single-file mapping keeps its constraint
+        token = RpmRequiresToken('tcl-devel', '>=', '8.5')
+        converted = RpmPreamble._pkgname_to_brackety(token, 'pkgconfig', {'tcl-devel': 'tcl'})
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [('pkgconfig(tcl)', '>=', '8.5')]
+        # no entry matches the package stem: the constraint stays on
+        # every entry, as before (those libraries share the package version)
+        token = RpmRequiresToken('389-ds-devel', '>=', '3.0')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'389-ds-devel': 'dirsrv svrcore'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [
+            ('pkgconfig(dirsrv)', '>=', '3.0'),
+            ('pkgconfig(svrcore)', '>=', '3.0'),
+        ]
+        # the constraint operator does not matter: = and <= constrain
+        # the principal only, too
+        token = RpmRequiresToken('libxslt-devel', '=', '1.1.9')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'libxslt-devel': 'libexslt libxslt'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [
+            ('pkgconfig(libexslt)', None, None),
+            ('pkgconfig(libxslt)', '=', '1.1.9'),
+        ]
+        token = RpmRequiresToken('libxslt-devel', '<=', '1.1.9')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'libxslt-devel': 'libexslt libxslt'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [
+            ('pkgconfig(libexslt)', None, None),
+            ('pkgconfig(libxslt)', '<=', '1.1.9'),
+        ]
+        # libjpeg8-devel versions on the libjpeg API version (8.x)
+        # while its .pc files report the libjpeg-turbo release (3.x):
+        # no pkgconfig() form can express the constraint, so it is
+        # dropped rather than emitted unsatisfiable (gh#560)
+        token = RpmRequiresToken('libjpeg8-devel', '>=', '8.3.2')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'libjpeg8-devel': 'libjpeg libturbojpeg'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [
+            ('pkgconfig(libjpeg)', None, None),
+            ('pkgconfig(libturbojpeg)', None, None),
+        ]
+        # same for the libjpeg62 compat package (single entry)
+        token = RpmRequiresToken('libjpeg62-devel', '>=', '62.1.0')
+        converted = RpmPreamble._pkgname_to_brackety(
+            token, 'pkgconfig', {'libjpeg62-devel': 'libjpeg'}
+        )
+        assert isinstance(converted, list)
+        assert token_triples(converted) == [('pkgconfig(libjpeg)', None, None)]
 
     def test_tex_fix_list_keeps_multifile_bundles(self, preamble: RpmPreamble) -> None:
         """Test that a full --tex run keeps multi-file bundles and expands 1:1 mappings."""
