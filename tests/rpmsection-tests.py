@@ -1546,6 +1546,17 @@ CONTINUATION_CASES = [
         ['env --unset \\', "  FOO grep '/usr/share/doc' f"],
         ['env --unset \\', "  FOO grep '/usr/share/doc' f"],
     ),
+    # a short option value split to the next line: the resumed
+    # line's first token is that value, and the command after it on
+    # that line is still scanned, so its pattern stays literal
+    (
+        ['env -u \\', "  FOO grep '/usr/share/doc' f"],
+        ['env -u \\', "  FOO grep '/usr/share/doc' f"],
+    ),
+    (
+        ['env -C \\', "  FOO sed 's|/usr/share/doc|x|' f"],
+        ['env -C \\', "  FOO sed 's|/usr/share/doc|x|' f"],
+    ),
     (
         ['env -u \\', '  FOO -S \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
         ['env -u \\', '  FOO -S \\', '  "sed \'s|/usr/share/doc|x|\' file"'],
