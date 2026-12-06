@@ -3,6 +3,7 @@ import re
 from collections.abc import Iterable
 
 from .rpmexception import NoMatchExceptionError
+from .rpmregexp import MACRO_POSITIONAL, MACRO_WORD_NAME, re_macro_token
 from .rpmrequirestoken import RpmRequiresToken
 
 chunk_types = ('text', 'space', 'macro', 'operator', 'version')
@@ -22,7 +23,11 @@ re_brackets['{'] = re.compile(
 re_name = re.compile(r'(?:\((?:[^()\s,]|\([^()\s,]*\))*\)|[-A-Za-z0-9_~(){}@:;.+/*\[\]^?])+')
 re_version = re.compile(r'[-A-Za-z0-9_~():.+]+')
 re_spaces = re.compile(r'(\s*,\s*|\s+)')
-re_macro_unbraced = re.compile('%[?]?[A-Za-z0-9_]{3,}')
+# the bare-macro token the parser recognises is the shared grammar from
+# rpmregexp: a name is a single digit or a letter/underscore followed by
+# word characters, of any length, so one- and two-character macros parse
+# instead of failing the whole dependency line
+re_macro_unbraced = re_macro_token
 re_version_operator = re.compile('(>=|<=|=>|=<|>|<|=)')
 # rpm only accepts ? ?? ?! and !? here, but matching the rejected spellings too
 # keeps such a spec in one piece instead of inventing a second Requires line
@@ -224,11 +229,11 @@ class DependencyParser:
 
     def _is_macro_with_arg(self, chunk: str) -> bool:
         """Check whether a chunk invokes a macro that takes arguments."""
-        match = re.match(r'%[?]?([A-Za-z0-9_]+)$', chunk)
+        match = re.match(r'%[?]?(' + MACRO_POSITIONAL + '|' + MACRO_WORD_NAME + r')$', chunk)
         if match is None:
             # the braced spelling delimits the name, not the invocation:
             # the arguments, if any, still follow the closing brace
-            match = re.match(r'%\{\??([A-Za-z0-9_]+)\}$', chunk)
+            match = re.match(r'%\{\??(' + MACRO_POSITIONAL + '|' + MACRO_WORD_NAME + r')\}$', chunk)
         return match is not None and match.group(1) in self.macros_with_arg
 
     def _is_macro_with_arg_invocation(self) -> bool:
