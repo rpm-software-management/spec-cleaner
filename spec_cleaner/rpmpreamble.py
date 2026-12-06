@@ -3,6 +3,7 @@
 import logging
 import os.path
 import re
+from collections.abc import Callable
 from http.client import HTTPException, HTTPResponse
 from typing import IO, Any, cast
 from urllib import parse
@@ -187,6 +188,54 @@ class RpmPreamble(Section):
             'buildroot': self.reg.re_buildroot,
             'py_requires': self.reg.re_py_requires,
         }
+
+        # the preamble line dispatch, in precedence order: the first
+        # handler that claims the line wins. The order is the dispatch:
+        # a one-line conditional dep is tried before the plain Requires
+        # handler, and the == / >= Requires handlers before it, or the
+        # plain handler steals their lines. The prologue in add()
+        # (continued conditions, multiline values, dependency
+        # continuations) runs before this table.
+        self._line_handlers: list[Callable[[str], bool]] = [
+            self._handle_if,
+            self._handle_elif,
+            self._handle_multilinecond_start,
+            self._handle_endif,
+            # the dep pragmas are normalized to the plain tags
+            self._handle_dep_pragma,
+            self._handle_comment,
+            # replace 'http' with 'https' in URL if https is reachable (#246)
+            self._handle_url,
+            self._handle_source,
+            self._handle_patch,
+            self._handle_buildoption_phase,
+            self._handle_bcond_with,
+            self._handle_mingw,
+            self._handle_patterndefine,
+            self._handle_patternprovides,
+            self._handle_patternobsoletes_provides,
+            self._handle_patternrequires,
+            self._handle_patternrecommends,
+            self._handle_patternsuggests,
+            self._handle_patternobsoletes,
+            self._handle_requires_eq,
+            self._handle_requires_ge,
+            self._handle_onelinecond_dep,
+            self._handle_define,
+            self._handle_prereq,
+            # replace pwdutils with shadow in Requires (#247)
+            self._handle_requires,
+            # replace pwdutils with shadow in Requires(phase) (#247)
+            self._handle_requires_phase,
+            self._handle_provides,
+            self._handle_obsoletes,
+            self._handle_license,
+            self._handle_release,
+            self._handle_summary_localized,
+            self._handle_group,
+            self._handle_buildarch,
+            self._handle_head_macros,
+        ]
 
     def start_subparagraph(self) -> None:
         """Backup the paragraph and start a new one."""
@@ -1629,111 +1678,11 @@ class RpmPreamble(Section):
         # else where we mark end of paragraph or endif
         # which mark the end of our subclass and that we can
         # return the data to our main class for at-bottom placement
-        if self._handle_if(line):
-            return
-
-        if self._handle_elif(line):
-            return
-
-        if self._handle_multilinecond_start(line):
-            return
-
-        if self._handle_endif(line):
-            return
-
-        # the dep pragmas are normalized to the plain tags
-        if self._handle_dep_pragma(line):
-            return
-
-        if self._handle_comment(line):
-            return
-
-        # replace 'http' with 'https' in URL if https is reachable (#246)
-        if self._handle_url(line):
-            return
-
-        if self._handle_source(line):
-            return
-
-        if self._handle_patch(line):
-            return
-
-        if self._handle_buildoption_phase(line):
-            return
-
-        if self._handle_bcond_with(line):
-            return
-
-        if self._handle_mingw(line):
-            return
-
-        if self._handle_patterndefine(line):
-            return
-
-        if self._handle_patternprovides(line):
-            return
-
-        if self._handle_patternobsoletes_provides(line):
-            return
-
-        if self._handle_patternrequires(line):
-            return
-
-        if self._handle_patternrecommends(line):
-            return
-
-        if self._handle_patternsuggests(line):
-            return
-
-        if self._handle_patternobsoletes(line):
-            return
-
-        if self._handle_requires_eq(line):
-            return
-
-        if self._handle_requires_ge(line):
-            return
-
-        if self._handle_onelinecond_dep(line):
-            return
-
-        if self._handle_define(line):
-            return
-
-        if self._handle_prereq(line):
-            return
-
-        # replace pwdutils with shadow in Requires (#247)
-        if self._handle_requires(line):
-            return
-
-        # replace pwdutils with shadow in Requires(phase) (#247)
-        if self._handle_requires_phase(line):
-            return
-
-        if self._handle_provides(line):
-            return
-
-        if self._handle_obsoletes(line):
-            return
-
-        if self._handle_license(line):
-            return
-
-        if self._handle_release(line):
-            return
-
-        if self._handle_summary_localized(line):
-            return
-
-        if self._handle_group(line):
-            return
-
-        if self._handle_buildarch(line):
-            return
-
-        if self._handle_head_macros(line):
-            return
+        # the first handler that claims the line wins, in the
+        # precedence order the _line_handlers table declares
+        for handler in self._line_handlers:
+            if handler(line):
+                return
 
         # loop for all other matching categories which
         # do not require special attention

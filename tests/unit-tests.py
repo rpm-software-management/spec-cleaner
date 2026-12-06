@@ -265,6 +265,20 @@ class TestRpmPreambleHandlers:
         """Fallback handles unknown lines via misc."""
         assert preamble._handle_fallback('SomeUnknownTag: value') is True
 
+    def test_line_handlers_precedence(self, preamble: RpmPreamble) -> None:
+        """The dispatch table keeps the precedence the if/elif chain had."""
+        names = [handler.__name__ for handler in preamble._line_handlers]
+        assert len(names) == len(set(names))
+        assert names[0] == '_handle_if'
+        assert names[-1] == '_handle_head_macros'
+        # the == / >= Requires handlers run before the plain one, and the
+        # one-line conditional dep before it too, or the plain handler
+        # steals their lines
+        assert names.index('_handle_requires_eq') < names.index('_handle_requires')
+        assert names.index('_handle_requires_ge') < names.index('_handle_requires')
+        assert names.index('_handle_onelinecond_dep') < names.index('_handle_requires')
+        assert names.index('_handle_requires') < names.index('_handle_requires_phase')
+
     def test_handle_continued_condition(self, preamble: RpmPreamble) -> None:
         """Continued condition lines are appended."""
         preamble._handle_if('%if 0%{?suse_version} \\')
