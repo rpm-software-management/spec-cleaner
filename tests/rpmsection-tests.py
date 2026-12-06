@@ -3292,6 +3292,22 @@ def test_sed_grep_pattern_shield_covers_later_passes(
     assert section.lines[0] == 'grep -e "%{__sed} foo" file.txt'
 
 
+def test_lua_opener_after_quoted_hash_is_seen(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """A %{lua: opener after a # inside quotes still opens the lua body."""
+    section = _section(default_options, set())
+    section.add('echo "a # b" %{lua: print("x")')
+    section.add('print("%name")}')
+    assert section.lines[-1] == 'print("%name")}'
+    # a macro after a quoted # is still braced: the # is string text
+    section.add('echo "a # b" %name')
+    assert section.lines[-1] == 'echo "a # b" %{name}'
+    # a real comment still cuts the bracing off
+    section.add('echo %name # %version')
+    assert section.lines[-1] == 'echo %{name} # %version'
+
+
 def test_vendored_invocation_survives_full_run(
     default_options: Callable[..., dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:

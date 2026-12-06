@@ -12,6 +12,7 @@ from .rpmhelpers import (
     find_pkgconfig_statement,
     fix_license,
     sort_uniq,
+    trailing_comment_start,
 )
 from .rpmregexp import Regexp
 from .rpmrequirestoken import RpmRequiresToken
@@ -342,16 +343,15 @@ class RpmPreambleElements:
         """
         Return the value without a trailing %dnl or # comment.
 
-        Mirrors RpmPreamble._split_trailing_comment (kept separate: that
-        class imports this module, so reusing it here would be circular).
+        The shared trailing_comment_start in rpmhelpers, the same finder
+        RpmPreamble._split_trailing_comment uses: a # inside quotes or
+        a macro body is body text, not a comment start, so a dep value
+        keeps its full text for the sort classification.
         """
-        dnl_idx = value.find('%dnl')
-        if dnl_idx >= 0:
-            return value[:dnl_idx].strip()
-        for i, ch in enumerate(value):
-            if ch == '#' and (i == 0 or value[i - 1] in ' \t'):
-                return value[:i].strip()
-        return value
+        start = trailing_comment_start(value)
+        if start < 0:
+            return value
+        return value[:start].strip()
 
     def _sort_helper_key(self, a: GroupItem) -> int | str:
         key: int | str
@@ -378,8 +378,7 @@ class RpmPreambleElements:
         elif token is None:
             # A plain-string item (or a group ending in one) carries its
             # trailing comment inline on the line, so strip it with the
-            # same rule RpmPreamble._split_trailing_comment uses (reusing
-            # that helper directly would be a circular import).
+            # same shared finder RpmPreamble._split_trailing_comment uses.
             check_key = self._strip_trailing_comment(str(check_key))
 
         # Special case is the category grouping where we have to get the number in
