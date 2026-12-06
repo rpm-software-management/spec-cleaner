@@ -591,8 +591,9 @@ class Section:
         A body left open continues on the following lines; that state
         is kept on the section, the same way rpm joins the lines of a
         body. An opener inside a comment opens nothing: the search
-        covers only the text before the comment boundary, the same
-        part embrace_macros works on.
+        covers only the text before the comment boundary, as found by
+        the shared trailing_comment_start, the same part embrace_macros
+        works on.
 
         Args:
             line: A string representing a line to process.
@@ -600,7 +601,9 @@ class Section:
         Returns:
             The line with curlified macros outside of lua bodies.
         """
-        if self._lua_depth == 0 and not _RE_LUA_OPENER.search(line.split('#', 1)[0]):
+        comment = trailing_comment_start(line)
+        head = line if comment < 0 else line[:comment]
+        if self._lua_depth == 0 and not _RE_LUA_OPENER.search(head):
             return self.embrace_macros(line)
 
         parts: list[str] = []
@@ -610,7 +613,8 @@ class Section:
                 lua, rest, self._lua_depth = _lua_body_prefix(rest, self._lua_depth)
                 parts.append(lua)
             else:
-                opener = _RE_LUA_OPENER.search(rest.split('#', 1)[0])
+                comment = trailing_comment_start(rest)
+                opener = _RE_LUA_OPENER.search(rest if comment < 0 else rest[:comment])
                 if opener is None:
                     parts.append(self.embrace_macros(rest))
                     rest = ''
@@ -702,8 +706,12 @@ class Section:
         if 'git' in line and (git := _RE_GIT_COMMAND.search(line)):
             line = _RE_GIT_FORMAT.sub(shield_printf_format_after(git), line)
 
-        # work only with non-commented part
-        sp = line.split('#')
+        # work only with non-commented part: the comment starts where
+        # the shared finder says, so a # inside quotes or a macro body
+        # does not cut the bracing off
+        comment = trailing_comment_start(line)
+        head = line if comment < 0 else line[:comment]
+        tail = '' if comment < 0 else line[comment:]
 
         # Shield braced uses of argument-taking macros whose following
         # tokens are not their arguments: unbraced, rpm would take the
@@ -714,27 +722,27 @@ class Section:
         # '%{cargo_build} --locked'). Uses that were unbraced in the
         # input are not shielded, so the space form of an invocation
         # keeps its form.
-        if self.reg.re_braced_argument_macro is not None and '%{' in sp[0]:
-            sp[0] = self.reg.re_braced_argument_macro.sub(shield, sp[0])
+        if self.reg.re_braced_argument_macro is not None and '%{' in head:
+            head = self.reg.re_braced_argument_macro.sub(shield, head)
 
         # so, for now, put braces around everything, what looks like macro,
-        previous = sp[0]
+        previous = head
 
         while True:
-            sp[0] = self.reg.re_macro.sub(r'\1%{\3}\4', sp[0])
-            if sp[0] == previous:
+            head = self.reg.re_macro.sub(r'\1%{\3}\4', head)
+            if head == previous:
                 break
             else:
-                previous = sp[0]
+                previous = head
 
         # and replace back known keywords to braceless state again
-        sp[0] = self.reg.re_unbrace_keywords.sub(r'%\1', sp[0])
+        head = self.reg.re_unbrace_keywords.sub(r'%\1', head)
         # a bare cargo build/test use with arguments behind it is broken
         # rpm: the tokens are parsed as the macro's options, so give them
         # the -- separator the braced use does not need (gh#540)
-        sp[0] = _RE_BARE_CARGO_ARGS.sub(r'%\1 --', sp[0])
+        head = _RE_BARE_CARGO_ARGS.sub(r'%\1 --', head)
         # re-create the line back
-        result = '#'.join(sp)
+        result = head + tail
         # a shield may wrap text holding an earlier placeholder; each pass unwraps one level
         for _ in range(len(shielded)):
             restored = _RE_SHIELDED.sub(lambda match: shielded[int(match.group(1))], result)

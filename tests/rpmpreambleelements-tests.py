@@ -65,6 +65,17 @@ class TestRpmPreambleElements:
         assert strip('Requires: zzz # uses perl(Bar)') == 'Requires: zzz'
         assert strip('# full-line comment') == ''
         assert strip('Requires: zzz') == 'Requires: zzz'
+        # a # inside quotes or a macro body is body text, not a comment
+        assert strip('foo "a # b" bar') == 'foo "a # b" bar'
+        assert strip('foo %{?x: a # b} bar') == 'foo %{?x: a # b} bar'
+        assert strip('pkg >= 1.0 # real comment') == 'pkg >= 1.0'
+
+    def test_sort_helper_key_keeps_quoted_hash(self, elements: RpmPreambleElements) -> None:
+        """A # inside quotes must not cut the pattern() text off the sort key."""
+        patterned = 'Requires: foo "a # b" pattern()'
+        assert elements._sort_helper_key(patterned) == '0' + patterned
+        macro_body = 'Requires: foo %{?x: a # b} pattern()'
+        assert elements._sort_helper_key(macro_body) == '0' + macro_body
 
     def test_sort_helper_key_group_ending_in_token(self, elements: RpmPreambleElements) -> None:
         """A group ending in a token sorts by the token, ignoring its trailing comment."""
