@@ -3,9 +3,9 @@ import re
 from collections.abc import Callable
 from typing import IO, Any
 
-from .rpmhelpers import trailing_comment_start
+from .rpmhelpers import iter_brace_depths, trailing_comment_start
 from .rpmregexp import Regexp
-from .rpmshellscan import SedGrepCarry, shield_sed_grep_patterns
+from .rpmshellscan import SedGrepCarry, _lex_quoted, shield_sed_grep_patterns
 
 # Short utilities and what they expand to; the bare names map to
 # themselves, the operation only strips the macro wrapper.
@@ -109,6 +109,15 @@ _RE_SHIELDED = re.compile(r'\x00(\d+)\x00')
 # bare arguments must not gain a separator.
 _RE_BARE_CARGO_ARGS = re.compile(r'(?<!%)%(cargo_build|cargo_test)(?=\s+(?!--(?:\s|$))\S)')
 
+# the quoted-string alternative every format regex below shares: a
+# double-quoted string with backslash escapes, or a single-quoted string
+# (a backslash there is literal text). The unquoted tails stay per regex;
+# they differ deliberately (the date outside form allows a leading %).
+_QUOTED_STRING = r'"(?:[^"\\]|\\.)*"|\'[^\']*\''
+# the same, with the + inside the quotes (the date '+FORMAT' form)
+_QUOTED_PLUS_STRING = r'"\+(?:[^"\\]|\\.)*"|\'\+[^\']*\''
+
+
 # the program argument of awk(1) (gawk, mawk); its %-forms (regex
 # literals matching spec text like %lang(...), printf formats,
 # strftime formats) belong to awk, not to rpm (gh#524). The 'option'
@@ -123,11 +132,19 @@ _RE_BARE_CARGO_ARGS = re.compile(r'(?<!%)%(cargo_build|cargo_test)(?=\s+(?!--(?:
 # command itself may be spelled as the %{__awk} macro.
 _RE_AWK_PROGRAM = re.compile(
     r'(?P<option>(?:(?<![\w-])(?:g?awk|mawk)\b|%\{__(?:g?awk|mawk)\}|%__(?:g?awk|mawk)\b)'
-    r'(?:\s+(?:-v\s*\w+=(?:\"(?:[^\"\\]|\\.)*\"|\'[^\']*\'|[^\s\"\']+)'
-    r'|--[\w-]+(?:=(?:\"(?:[^\"\\]|\\.)*\"|\'[^\']*\'|[^\s\"\']+)|\s+(?:\"(?:[^\"\\]|\\.)*\"|\'[^\']*\'|[^\s\"\']+))?'
-    r'|-[a-zA-Z](?:(?:\"(?:[^\"\\]|\\.)*\"|\'[^\']*\'|[^\s\"\']+)|\s+(?:\"(?:[^\"\\]|\\.)*\"|\'[^\']*\'|[^\s\"\']+))?'
+    r'(?:\s+(?:-v\s*\w+=(?:' + _QUOTED_STRING + r'|[^\s\"\']+)'
+    r'|--[\w-]+(?:=(?:'
+    + _QUOTED_STRING
+    + r'|[^\s\"\']+)|\s+(?:'
+    + _QUOTED_STRING
+    + r'|[^\s\"\']+))?'
+    r'|-[a-zA-Z](?:(?:'
+    + _QUOTED_STRING
+    + r'|[^\s\"\']+)|\s+(?:'
+    + _QUOTED_STRING
+    + r'|[^\s\"\']+))?'
     r'))*+\s*)'
-    r'(?P<program>\'[^\']*\'|\"(?:[^\"\\]|\\.)*\")'
+    r'(?P<program>' + _QUOTED_STRING + r')'
 )
 
 # the format string of a find/stat -printf/-fprintf/--printf option; its
@@ -140,7 +157,7 @@ _RE_AWK_PROGRAM = re.compile(
 # the next shell separator, like _RE_SHELL_PRINTF_FORMAT's.
 _RE_PRINTF_FORMAT = re.compile(
     r'(?<![\w-])(?P<option>-fprintf\s+\S+\s+|(?:-printf|--printf)(?:\s+|=)\s*)'
-    r'(?P<format>"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\';&|]+)'
+    r'(?P<format>' + _QUOTED_STRING + r'|[^\s"\';&|]+)'
 )
 
 # the format string of a printf/sprintf call (shell builtin, /usr/bin/printf,
@@ -153,7 +170,7 @@ _RE_PRINTF_FORMAT = re.compile(
 _RE_SHELL_PRINTF_FORMAT = re.compile(
     r'(?P<option>(?<![\w-])(?:s?printf)\s*\(?\s*'
     r'(?:--\s+|-v\s+\S+\s+|(?:[A-Z][A-Z0-9_]*|\$\w+|\{[^{}\s]+\})\s+)?)'
-    r'(?P<format>"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\';&|]+)'
+    r'(?P<format>' + _QUOTED_STRING + r'|[^\s"\';&|]+)'
 )
 
 # the format argument of date(1). Its %-directives (%Y, %m, %d, %s, ...)
@@ -163,11 +180,9 @@ _RE_SHELL_PRINTF_FORMAT = re.compile(
 # form is matched first, so the whole quoted string is shielded as one
 # unit; the outside form then only sees a + followed by a quoted or
 # unquoted format.
-_RE_DATE_FORMAT_INSIDE = re.compile(
-    r'(?P<option>)(?<!\\)(?P<format>"\+(?:[^"\\]|\\.)*"|\'\+[^\']*\')'
-)
+_RE_DATE_FORMAT_INSIDE = re.compile(r'(?P<option>)(?<!\\)(?P<format>' + _QUOTED_PLUS_STRING + r')')
 _RE_DATE_FORMAT_OUTSIDE = re.compile(
-    r'(?P<option>\+\s*)(?P<format>"(?:[^"\\]|\\.)*"|\'[^\']*\'|%[^\s"\';&|]+)'
+    r'(?P<option>\+\s*)(?P<format>' + _QUOTED_STRING + r'|%[^\s"\';&|]+)'
 )
 
 # the format argument of stat(1) -c/--format (its --printf is covered by
@@ -178,7 +193,7 @@ _RE_DATE_FORMAT_OUTSIDE = re.compile(
 # allows; --format still needs = or a space.
 _RE_STAT_FORMAT = re.compile(
     r'(?P<option>(?<![\w-])stat\b(?:\s+-[a-zA-Z])*?\s*(?:-c\s*|--format(?:=|\s+)))'
-    r'(?P<format>"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\';&|]+)'
+    r'(?P<format>' + _QUOTED_STRING + r'|[^\s"\';&|]+)'
 )
 
 # the format argument of git log/show/for-each-ref --format/--pretty (and
@@ -187,7 +202,7 @@ _RE_STAT_FORMAT = re.compile(
 # separator (and the optional 'format:' prefix).
 _RE_GIT_FORMAT = re.compile(
     r'(?P<option>--(?:format|pretty|date)(?:=|\s+)(?:format:)?)'
-    r'(?P<format>"(?:[^"\\]|\\.)*"|\'[^\']*\'|[^\s"\';&|]+)'
+    r'(?P<format>' + _QUOTED_STRING + r'|[^\s"\';&|]+)'
 )
 
 # the date and git words a format shield must follow to count as that command's
@@ -204,31 +219,65 @@ _RE_QUOTED_HEREDOC = re.compile(r"<<-?\s*(?:'([^'\s]+)'|\"([^\"\s]+)\"|\\([^\s;&
 _RE_ASSIGNMENT_EQ = re.compile(r'(?<![=!<>])=(?!=)')
 
 
+def _quoted_spans(line: str) -> list[tuple[int, int]]:
+    """
+    The (start, end) spans of the quoted strings on a line.
+
+    One quoted-string grammar for the section module: a double-quoted
+    string with backslash escapes, or a single-quoted string with none,
+    jumped over whole with the lexer's quoted-span rule; an unterminated
+    string runs to the end of the line.
+    """
+    spans: list[tuple[int, int]] = []
+    index = 0
+    size = len(line)
+    while index < size:
+        char = line[index]
+        if char in ('"', "'"):
+            end = _lex_quoted(line, index, char, char == '"')
+            spans.append((index, end))
+            index = end
+        else:
+            index += 1
+    return spans
+
+
+def _split_quoted_parts(line: str) -> list[str]:
+    """
+    Split a line into alternating unquoted and quoted spans.
+
+    The same split re.split with a quoted-span group produces: the quoted
+    spans sit at the odd positions, the unquoted spans at the even ones,
+    so callers can rewrite one kind and leave the other alone.
+    """
+    parts: list[str] = []
+    pos = 0
+    for start, end in _quoted_spans(line):
+        parts.append(line[pos:start])
+        parts.append(line[start:end])
+        pos = end
+    parts.append(line[pos:])
+    return parts
+
+
 def _lua_body_prefix(text: str, depth: int) -> tuple[str, str, int]:
     """
     Split off the part of a text that belongs to an open lua body.
 
     Depth is the %{ brace depth the body stands at before the text;
-    counting follows open_macro_bodies, the same accounting rpm uses
-    to join the lines of a macro body. Returns the lua part, the
-    remaining spec text and the depth after the text.
+    counting is lua-aware, so a brace inside a quoted lua string is
+    string content, not a brace (the same walk open_macro_bodies
+    reads, with quotes on). Returns the lua part, the remaining spec
+    text and the depth after the text.
     """
     braces = depth
-    index = 0
-    while index < len(text):
-        char, following = text[index], text[index + 1 : index + 2]
-        if char == '\\':
-            # an escaped character never opens or closes a body
-            index += 1
-        elif char == '%' and following in ('%', '{', '('):
-            index += 1
-            if following == '{':
-                braces += 1
-        elif char in '{}' and braces:
-            braces += 1 if char == '{' else -1
-            if braces == 0:
-                return text[: index + 1], text[index + 1 :], 0
-        index += 1
+    opened = depth > 0
+    for index, new_braces, _parens in iter_brace_depths(text, braces, 0, lua=True):
+        if new_braces > braces:
+            opened = True
+        braces = new_braces
+        if braces == 0 and opened:
+            return text[: index + 1], text[index + 1 :], 0
     return text, '', braces
 
 
@@ -719,10 +768,7 @@ class Section:
             return line
         # a quoted heredoc opener counts only when the '<<' sits outside
         # quotes: '<<' inside a quoted usage string starts no heredoc body
-        quoted = [
-            (match.start(), match.end())
-            for match in re.finditer(r'\"(?:[^\"\\]|\\.)*\"?|\'[^\']*\'?', line)
-        ]
+        quoted = _quoted_spans(line)
         for opener in _RE_QUOTED_HEREDOC.finditer(line):
             if any(start <= opener.start() < end for start, end in quoted):
                 continue
@@ -746,7 +792,7 @@ class Section:
         if '$' not in line or 'RPM_OPT_FLAGS' not in line:
             return line
         # quote bare assignments outside quotes so the flags stay one shell word
-        parts = re.split(r'("(?:[^"\\]|\\.)*"?|\'[^\']*\'?)', line)
+        parts = _split_quoted_parts(line)
         parts[::2] = [self.reg.re_optflags_quotes.sub('="%{optflags}"', p) for p in parts[::2]]
         parts[::2] = [self.reg.re_optflags.sub('%{optflags}', p) for p in parts[::2]]
         # inside double quotes the variable is expanded by the shell, so

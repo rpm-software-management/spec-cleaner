@@ -14,6 +14,7 @@ from spec_cleaner.rpmshellscan import (
     _attached_value_is_complete,
     _closing_quote_end,
     _lex,
+    _lex_quoted,
     _LexerDialect,
     _pending_quote,
     sed_regex_spans,
@@ -2267,6 +2268,48 @@ def _check(default_options: Callable[..., dict[str, Any]]) -> RpmCheck:
     return RpmCheck(options)
 
 
+def test_shell_splitters_agree_with_lexer() -> None:
+    """The shell splitters and the lexer share one quoted-string grammar."""
+    lines = [
+        'make check; V=1 ./verify',
+        'make check && V=1 ./verify',
+        'echo "a;b" | grep x',
+        "echo 'a;b' ; echo done",
+        'TEST_OPTS="--jobs 4" make check',
+        'echo "a\\"b" ; echo c',
+        "echo 'a\b' ; echo c",
+        'cmd "unterminated ; echo x',
+        'echo foo;echo bar&&echo baz||echo qux',
+        'sed -e "s/a;b/c/" file; grep x',
+    ]
+    for line in lines:
+        tokens = _lex(line, _SHELL_DIALECT)
+        separators = [
+            token
+            for token in tokens
+            if token.kind == 'operator'
+            and line[token.start : token.end] in (';', '&', '|', '&&', '||')
+        ]
+        first = RpmCheck._first_shell_separator(line)
+        if separators:
+            assert first == separators[0].start
+        else:
+            assert first is None
+        # every quoted span is exactly one quoted run by the lexer rule,
+        # and the spans cover the line exactly
+        pos = 0
+        for text, quoted in RpmCheck._split_quoted(line):
+            if quoted:
+                assert _lex_quoted(line, pos, text[0], text[0] == '"') == pos + len(text)
+            pos += len(text)
+        assert pos == len(line)
+
+
+def test_split_quoted_keeps_escaped_quote_unquoted() -> None:
+    """A backslash-escaped quote in unquoted text starts no quoted span."""
+    assert RpmCheck._split_quoted('echo a\\"b ; echo c') == [('echo a\\"b ; echo c', False)]
+
+
 def test_replace_make_stops_flag_cleanup_at_command_boundary(
     default_options: Callable[..., dict[str, Any]],
 ) -> None:
@@ -3196,6 +3239,34 @@ def test_embrace_lua_opener_in_comment_opens_nothing(
     assert section.lines[-1] == '%{lua: print("x")} echo done # %{lua: print('
     section.add('cp %name %version')
     assert section.lines[-1] == 'cp %{name} %{version}'
+
+
+def test_embrace_lua_string_brace_does_not_hold_body_open(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """A brace inside a quoted lua string is string content, not a brace."""
+    section = _section(default_options, set())
+    section.add('%global x %{lua: print("{")}')
+    assert section.lines[0] == '%global x %{lua: print("{")}'
+    # the body closed on its own line, so the next line is cleaned again
+    section.add('echo %name and %version')
+    assert section.lines[-1] == 'echo %{name} and %{version}'
+    # the same holds for a closing brace inside the string
+    section.add('%global y %{lua: print("}")}')
+    section.add('echo %name')
+    assert section.lines[-1] == 'echo %{name}'
+
+
+def test_embrace_lua_comment_quote_does_not_hold_body_open(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """A quote inside a lua -- comment is comment text, not a string opener."""
+    section = _section(default_options, set())
+    section.add("%global x %{lua: print(1) -- don't}")
+    assert section.lines[0] == "%global x %{lua: print(1) -- don't}"
+    # the body closed on its own line, so the next line is cleaned again
+    section.add('echo %name')
+    assert section.lines[-1] == 'echo %{name}'
 
 
 def test_vendored_invocation_survives_full_run(

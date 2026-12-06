@@ -109,6 +109,40 @@ class TestRpmhelpers:
         assert rpmhelpers.open_macro_bodies(line, depth) == expected
 
     @pytest.mark.parametrize(
+        'text, expected',
+        [
+            # an escaped %%{lua: is literal text, not a body (one %% rule)
+            ('%%{lua: %1 } and %{real: %1 }', '%%{lua: %1 } and %{real: %1 }'),
+            # a brace inside a quoted lua string is string content, not a brace
+            ('%{lua: print("{")} and %1', ' and %1'),
+            ('%{lua: print("}")} and %1', ' and %1'),
+            # an escaped quote inside the string closes nothing, so the
+            # brace after it is still string content
+            ('%{lua: print("a\\" {")} and %1', ' and %1'),
+            ('%{lua: print("a\\" }")} and %1', ' and %1'),
+            ('%1 and %{lua: print(1)} and %2', '%1 and  and %2'),
+            ('%{lua: a} %{lua: b} %1', '  %1'),
+            # a nested %{...} inside a quoted lua string is body text too
+            ('%define x %{lua: print("%{y}")} %1', '%define x  %1'),
+            ('%{lua: print("%%{notlua}")} %1', ' %1'),
+            # a -- comment ends at the newline, so the quote on the next
+            # line opens a string again and the } inside it is string
+            # content, not the body end
+            ("%{lua: print(1) -- say \"hi\nprint('}')} tail", ' tail'),
+            # a backslash at the end of a -- comment does not carry the
+            # comment past the newline: the quote on the next line opens
+            # a string again and the } inside it is string content
+            ('%{lua: x = 1 -- comment \\\nprint("}")} tail', ' tail'),
+            # ...and with no quote on the next line the body still ends
+            # at its own }, the comment ends at the newline either way
+            ('%{lua: x = 1 -- comment \\\nprint(1)} tail', ' tail'),
+        ],
+    )
+    def test_strip_lua_bodies(self, text: str, expected: str) -> None:
+        """Test that lua bodies are stripped with the shared brace rules."""
+        assert rpmhelpers.strip_lua_bodies(text) == expected
+
+    @pytest.mark.parametrize(
         'value, skip_pragma, expected',
         [
             ('foo bar', False, -1),
@@ -137,6 +171,9 @@ class TestRpmhelpers:
             ('foo # bar "baz', False, 4),
             # an apostrophe opens a single quote, as in shell
             ("don't # foo", False, -1),
+            # a backslash is literal inside single quotes, as in shell,
+            # so the quote after it closes and the # starts a comment
+            ("echo 'a\\' # %foo", False, 10),
         ],
     )
     def test_trailing_comment_start(self, value: str, skip_pragma: bool, expected: int) -> None:
