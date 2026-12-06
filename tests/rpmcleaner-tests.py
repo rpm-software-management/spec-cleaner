@@ -327,3 +327,43 @@ def test_is_lone_scriptlet(
     """Test that only a scriptlet without a body before the next section is lone."""
     cleaner = RpmSpecCleaner(default_options())
     assert cleaner._is_lone_scriptlet(['%post -p /sbin/ldconfig', *lines], 0) is expected
+
+
+def test_section_resume_carries_scan_state(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """A lua body or continued sed invocation open across a conditional breakout resumes where it left off."""
+    spec = """Name:           test
+Version:        1.0
+Release:        0
+Summary:        Test
+License:        MIT
+
+%description
+Test.
+
+%if 0%{?suse_version}
+%build
+%{lua: print("x")
+%endif
+print("%name")}
+echo %version
+sed -e \\
+%endif
+  's|/usr/lib|y|' file
+echo %name
+
+%changelog
+"""
+    options = default_options()
+    with open(options['specfile'], 'w') as handle:
+        handle.write(spec)
+    RpmSpecCleaner(options).run()
+    with open(options['output']) as handle:
+        cleaned = handle.read()
+    # the resumed lua body still holds: the macro inside it is not braced
+    assert 'print("%name")}' in cleaned
+    assert 'print("%{name}")}' not in cleaned
+    # the resumed sed walk still holds: the continued pattern is not rewritten
+    assert "'s|/usr/lib|y|' file" in cleaned
+    assert '%{_prefix}/lib' not in cleaned

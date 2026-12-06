@@ -888,6 +888,11 @@ class RpmSpecCleaner:
                             self._resume_from._rpm_opt_flags_assigned
                         )
                         self.current_section._quoted_heredoc = self._resume_from._quoted_heredoc
+                        # the scan state is per-section too: a lua body or
+                        # a continued sed/grep invocation open across the
+                        # breakout resumes where it left off, not from zero
+                        self.current_section._lua_depth = self._resume_from._lua_depth
+                        self.current_section._sed_grep_carry = self._resume_from._sed_grep_carry
                         self._resume_from = None
                 # skip empty line adding if we are switching sections
                 if self._previous_line == '' and line == '':
