@@ -94,6 +94,9 @@ _RE_LUA_OPENER = re.compile(r'(?<!%)%\{lua\s*:|(?<!%)%lua(?=\s)')
 # placeholders swapped in for shielded braced macro uses by
 # Section.embrace_macros; the index refers to that call's shield list
 _RE_SHIELDED = re.compile(r'\x00(\d+)\x00')
+# placeholders swapped in for shielded sed/grep match patterns by
+# Section._complete_cleanup; the index refers to that call's shield list
+_RE_SHIELDED_LINE = re.compile(r'\x01(\d+)\x01')
 
 # a bare %cargo_build / %cargo_test followed by arguments on the line.
 # Both macros are defined with an empty parameter list and a body ending
@@ -436,6 +439,13 @@ class Section:
         line = line.replace('\xa0', ' ')
 
         if not line.startswith('#'):
+            # the sed/grep shield is a line annotation: the pattern spans
+            # are computed once, before any pass rewrites the line, and
+            # restored after the last pass, so no pass rewrites pattern
+            # text (a macro-spelled tool name inside a pattern used to
+            # be expanded by replace_utils)
+            shielded: list[str] = []
+            line = self._shield_line(line, shielded, marker='\x01')
             is_python_module = self.reg.re_python_module.match(line)
             if (
                 not self.minimal
@@ -460,12 +470,14 @@ class Section:
                         sep = rest[: len(rest) - len(stripped)]
                         line = f'{code}{sep}{self.replace_known_dirs(stripped)}'
                 else:
-                    line = self.replace_known_dirs(line)
+                    line = self._rewrite_known_dirs(line)
             line = self.replace_utils(line)
             line = self.replace_buildservice(line)
             if not self.minimal:
                 line = self.replace_preamble_macros(line)
             line = self.replace_python_expand(line)
+            if shielded:
+                line = _RE_SHIELDED_LINE.sub(lambda match: shielded[int(match.group(1))], line)
 
         return line
 
@@ -851,6 +863,34 @@ class Section:
         """
         Replace hardcoded stuff like /usr/share -> %{_datadir}.
 
+        The sed/grep match patterns on the line are shielded first, so
+        upstream text stays literal; the shield is restored after the
+        rewrites. Direct callers (and the comment half of a path
+        BuildRequires line) keep this behaviour.
+
+        Args:
+            line: A string representing a line to process.
+
+        Returns:
+            The processed line.
+        """
+        shielded: list[str] = []
+        line = self._shield_line(line, shielded)
+        line = self._rewrite_known_dirs(line)
+        if shielded:
+            line = _RE_SHIELDED.sub(lambda match: shielded[int(match.group(1))], line)
+
+        return line
+
+    def _rewrite_known_dirs(self, line: str) -> str:
+        """
+        The hardcoded-dir rewrites on their own, without the shield.
+
+        _complete_cleanup runs this on a line whose sed/grep patterns
+        are already shielded as a line annotation, so shielding them
+        again here would re-scan the placeholders and disturb the
+        carried scan state.
+
         Args:
             line: A string representing a line to process.
 
@@ -905,23 +945,38 @@ class Section:
             (self.reg.re_nodejssitelib, r'%{nodejs_sitelib}\1', ('_prefix', 'nodejs_sitelib')),
             (self.reg.re_initddir, r'%{_initddir}\1', ('_initrddir', '_initddir')),
         )
-        # shield sed/grep match patterns so upstream text stays literal
-        shielded: list[str] = []
+        for regexp, replacement, macros in rules:
+            if self.defined_macros.isdisjoint(macros):
+                line = regexp.sub(replacement, line)
+        return line
+
+    def _shield_line(self, line: str, shielded: list[str], marker: str = '\x00') -> str:
+        """
+        Replace the sed/grep match-pattern arguments on a line with placeholders.
+
+        The scan state is carried on the section: a walk still open from
+        a continuation line resumes here, and a line that ends without
+        one clears it. The placeholders are restored by the caller.
+
+        Args:
+            line: A string representing a line to process.
+            shielded: The list the shielded pattern texts are appended to.
+            marker: The placeholder marker; the line annotation uses a
+                marker of its own so it never collides with the
+                embrace_macros shields.
+
+        Returns:
+            The line with its match patterns replaced by placeholders.
+        """
         # skip the tokenizer unless the line can name a tool or continues one
         trailing = len(line) - len(line.rstrip('\\'))
         continues = trailing % 2 == 1
         if self._sed_grep_carry is not None or 'sed' in line or 'grep' in line or continues:
             line, self._sed_grep_carry = shield_sed_grep_patterns(
-                line, shielded, self._sed_grep_carry
+                line, shielded, self._sed_grep_carry, marker=marker
             )
         if line.strip() and not continues:
             self._sed_grep_carry = None
-        for regexp, replacement, macros in rules:
-            if self.defined_macros.isdisjoint(macros):
-                line = regexp.sub(replacement, line)
-        if shielded:
-            line = _RE_SHIELDED.sub(lambda match: shielded[int(match.group(1))], line)
-
         return line
 
     def replace_utils(self, line: str) -> str:

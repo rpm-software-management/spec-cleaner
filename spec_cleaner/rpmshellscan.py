@@ -1805,13 +1805,16 @@ def shield_sed_grep_patterns(
     line: str,
     shielded: list[str],
     carry: SedGrepCarry | None = None,
+    *,
+    marker: str = '\x00',
 ) -> tuple[str, SedGrepCarry | None]:
     """
     Replace the match-pattern arguments of sed/grep with placeholders.
 
-    The placeholders are restored by the caller with _RE_SHIELDED;
-    only the pattern arguments are shielded, so paths elsewhere on
-    the line are still rewritten. A command name inside a shielded
+    The placeholders are restored by the caller with _RE_SHIELDED
+    (or the caller's own marker pattern when marker is given); only
+    the pattern arguments are shielded, so paths elsewhere on the line
+    are still rewritten. A command name inside a shielded
     pattern is never scanned: the pattern token is consumed by the
     argument walk, so the scan never re-enters it. Only a word in
     command position starts a scan: a tool name as an argument (cp
@@ -1863,5 +1866,5 @@ def shield_sed_grep_patterns(
         carry_out = SedGrepCarry(start='arguments')
     for start, end in reversed(spans):
         shielded.append(line[start:end])
-        line = line[:start] + f'\x00{len(shielded) - 1}\x00' + line[end:]
+        line = line[:start] + f'{marker}{len(shielded) - 1}{marker}' + line[end:]
     return line, carry_out

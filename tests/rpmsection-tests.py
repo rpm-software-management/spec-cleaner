@@ -3269,6 +3269,29 @@ def test_embrace_lua_comment_quote_does_not_hold_body_open(
     assert section.lines[-1] == 'echo %{name}'
 
 
+def test_sed_grep_pattern_shield_covers_later_passes(
+    default_options: Callable[..., dict[str, Any]],
+) -> None:
+    """A macro-spelled tool name inside a shielded pattern is not expanded."""
+    section = _section(default_options, set())
+    # the pattern text stays literal through embrace and replace_utils
+    section.add('grep -e "%{__sed} foo" file.txt')
+    assert section.lines[0] == 'grep -e "%{__sed} foo" file.txt'
+    section.add('grep -e "%__sed foo" file.txt')
+    assert section.lines[-1] == 'grep -e "%__sed foo" file.txt'
+    section.add('grep -e "/usr/bin/sed" file.txt')
+    assert section.lines[-1] == 'grep -e "/usr/bin/sed" file.txt'
+    # the tool word itself is still expanded; only its pattern is shielded
+    section.add("%{__sed} -i 's|/usr/share/doc|x|' file")
+    assert section.lines[-1] == "sed -i 's|/usr/share/doc|x|' file"
+    # the shield is computed even when embrace is off
+    options = RpmSpecCleaner(default_options(minimal=True)).options
+    options['defined_macros'] = set()
+    section = Section(options)
+    section.add('grep -e "%{__sed} foo" file.txt')
+    assert section.lines[0] == 'grep -e "%{__sed} foo" file.txt'
+
+
 def test_vendored_invocation_survives_full_run(
     default_options: Callable[..., dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
