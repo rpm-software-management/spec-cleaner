@@ -1,6 +1,7 @@
 # vim: set ts=4 sw=4 et: coding=UTF-8
 
 from .rpmsection import Section
+from .rpmshellscan import _lex_quoted
 
 
 class RpmCheck(Section):
@@ -157,20 +158,22 @@ class RpmCheck(Section):
         Return:
             The index of the first real shell command boundary, or None.
         """
-        quote = None
-        escaped = False
-        for index, char in enumerate(line):
-            if escaped:
-                escaped = False
-            elif char == '\\' and quote != "'":
-                escaped = True
-            elif quote:
-                if char == quote:
-                    quote = None
-            elif char in ('"', "'"):
-                quote = char
-            elif char in (';', '&', '|'):
+        # quoted spans are jumped over whole with the lexer's quoted-span
+        # rule (a backslash escapes inside double quotes, is literal
+        # inside single quotes), instead of walking their characters here
+        index = 0
+        size = len(line)
+        while index < size:
+            char = line[index]
+            if char == '\\':
+                index += 2
+                continue
+            if char in ('"', "'"):
+                index = _lex_quoted(line, index, char, char == '"')
+                continue
+            if char in (';', '&', '|'):
                 return index
+            index += 1
         return None
 
     @staticmethod
@@ -215,31 +218,31 @@ class RpmCheck(Section):
         """
         spans: list[tuple[str, bool]] = []
         buf: list[str] = []
-        quote: str | None = None
-        escaped = False
-        for char in args:
-            if escaped:
-                buf.append(char)
-                escaped = False
-            elif char == '\\' and quote != "'":
-                buf.append(char)
-                escaped = True
-            elif quote:
-                buf.append(char)
-                if char == quote:
-                    spans.append((''.join(buf), True))
-                    buf = []
-                    quote = None
-            elif char in ('"', "'"):
+        index = 0
+        size = len(args)
+        while index < size:
+            char = args[index]
+            if char in ('"', "'"):
                 if buf:
                     spans.append((''.join(buf), False))
                     buf = []
+                # a quoted span is one unit, jumped over whole with the
+                # lexer's quoted-span rule (a backslash escapes inside
+                # double quotes, is literal inside single quotes)
+                end = _lex_quoted(args, index, char, char == '"')
+                spans.append((args[index:end], True))
+                index = end
+                continue
+            if char == '\\':
                 buf.append(char)
-                quote = char
-            else:
-                buf.append(char)
+                if index + 1 < size:
+                    buf.append(args[index + 1])
+                index += 2
+                continue
+            buf.append(char)
+            index += 1
         if buf:
-            spans.append((''.join(buf), quote is not None))
+            spans.append((''.join(buf), False))
         return spans
 
     @staticmethod

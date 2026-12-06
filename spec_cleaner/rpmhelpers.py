@@ -1,12 +1,13 @@
 # vim: set ts=4 sw=4 et: coding=UTF-8
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from typing import TypeAlias, TypeGuard, TypeVar, cast
 
 from .fileutils import open_datafile, open_stringio_spec, stat_datafile
 from .rpmexception import RpmExceptionError
 from .rpmrequirestoken import RpmRequiresToken
+from .rpmshellscan import _lex_quoted
 
 # Per-process memo of data-file reads. Every RpmSpecCleaner parsed the
 # same tables again, so one process cleaning many specs paid it all many
@@ -58,7 +59,12 @@ def strip_lua_bodies(text: str) -> str:
     Their content is lua code: a %1 inside it is a lua pattern capture,
     not a reference to the macro's argument vector (the __python3 body,
     a gsub pattern, is the canonical example). The macro snapshot
-    generator reads bodies the same way.
+    generator reads bodies the same way. An opener behind a %% pair is
+    literal text, not a body (the same escape rule open_macro_bodies
+    uses), and a brace inside a quoted lua string is string content,
+    not a brace, so the span ends where lua says it ends — except that
+    a quote inside a `--` comment is comment text, not a string opener,
+    so a `}` after the comment text still closes the span.
 
     Args:
         text: The macro body to strip.
@@ -66,25 +72,31 @@ def strip_lua_bodies(text: str) -> str:
     Returns:
         The body with every %{lua: ...} span removed.
     """
-    out = []
+    out: list[str] = []
     index = 0
-    while True:
-        start = text.find('%{lua:', index)
-        if start < 0:
+    while index < len(text):
+        # the next unescaped %{ opener: the walk yields one event per
+        # opener, so a %% pair never reports one
+        opener = -1
+        previous = 0
+        for event, braces, _parens in iter_brace_depths(text[index:]):
+            if braces > previous and text[index + event :].startswith('%{lua:'):
+                opener = index + event
+                break
+            previous = braces
+        if opener < 0:
             out.append(text[index:])
             return ''.join(out)
-        out.append(text[index:start])
-        depth = 0
-        pos = start + 1
-        while pos < len(text):
-            if text[pos] == '{':
-                depth += 1
-            elif text[pos] == '}':
-                depth -= 1
-                if depth == 0:
-                    break
-            pos += 1
-        index = pos + 1
+        out.append(text[index:opener])
+        # the body ends where the braces its %{lua: opened return to
+        # zero; inside it the text is lua, so quoted braces do not count
+        end = len(text)
+        for event, braces, _parens in iter_brace_depths(text[opener:], lua=True):
+            if braces == 0:
+                end = opener + event + 1
+                break
+        index = end
+    return ''.join(out)
 
 
 def _cached_datafile(name: str, loader: Callable[[], _LoadedData]) -> _LoadedData:
@@ -459,6 +471,89 @@ def add_group(group: GroupItem) -> list[GroupLine]:
         raise RpmExceptionError(f'Unknown type of group in preamble: {type(group)}')
 
 
+def iter_brace_depths(
+    text: str, braces: int = 0, parens: int = 0, *, lua: bool = False
+) -> Iterator[tuple[int, int, int]]:
+    """
+    Yield (index, braces, parens) at each position where the macro-body depth changes.
+
+    The one walk every brace counter in the package reads: a backslash
+    escapes the next character, a %% pair is an escaped percent, %{ and
+    %( open a body, and a bare {/} or (/} counts only while a body of
+    that kind is open. With lua=True the text is lua program text, so a
+    brace inside a quoted string is string content, not a brace (long-
+    bracket strings are not tracked). A `--` line comment suppresses
+    string tracking to the end of the line: a quote inside one is
+    comment text, not a string opener, while braces inside the comment
+    still count, as they did before the lua-aware walk. Long comments
+    spanning lines are not tracked either. Without lua=True a brace
+    counts wherever rpm would count it, quotes included, as rpm expands
+    macros inside quotes too.
+
+    Args:
+        text: The text to walk.
+        braces: The %{ bodies open before the text.
+        parens: The %( bodies open before the text.
+        lua: Whether the text is lua program text.
+
+    Yields:
+        The index of the character that changed the depth, and the
+        %{ and %( depths after it.
+    """
+    index = 0
+    size = len(text)
+    quote: str | None = None
+    comment = False
+    while index < size:
+        char = text[index]
+        if char == '\n':
+            comment = False
+        if quote is not None:
+            if char == '\\':
+                index += 2
+                continue
+            if char == quote:
+                quote = None
+            index += 1
+            continue
+        if char == '\\':
+            if index + 1 < size and text[index + 1] == '\n':
+                comment = False
+            index += 2
+            continue
+        if char == '%' and index + 1 < size and text[index + 1] in ('%', '{', '('):
+            following = text[index + 1]
+            index += 2
+            if following == '{':
+                braces += 1
+                yield index - 2, braces, parens
+            elif following == '(':
+                parens += 1
+                yield index - 2, braces, parens
+            continue
+        if lua and not comment and char == '-' and index + 1 < size and text[index + 1] == '-':
+            comment = True
+            index += 2
+            continue
+        if lua and not comment and char in '\'"':
+            quote = char
+            index += 1
+            continue
+        if char == '{' and braces:
+            braces += 1
+            yield index, braces, parens
+        elif char == '}' and braces:
+            braces -= 1
+            yield index, braces, parens
+        elif char == '(' and parens:
+            parens += 1
+            yield index, braces, parens
+        elif char == ')' and parens:
+            parens -= 1
+            yield index, braces, parens
+        index += 1
+
+
 def open_macro_bodies(line: str, depth: tuple[int, int] = (0, 0)) -> tuple[int, int]:
     """
     Count the %{ and %( bodies left open after the line, as rpm does when joining spec lines.
@@ -471,23 +566,8 @@ def open_macro_bodies(line: str, depth: tuple[int, int] = (0, 0)) -> tuple[int, 
         The %{ and %( bodies open after the line.
     """
     braces, parens = depth
-    index = 0
-    while index < len(line):
-        char, following = line[index], line[index + 1 : index + 2]
-        if char == '\\':
-            # an escaped character never opens or closes a body
-            index += 1
-        elif char == '%' and following in ('%', '{', '('):
-            index += 1
-            if following == '{':
-                braces += 1
-            elif following == '(':
-                parens += 1
-        elif char in '{}' and braces:
-            braces += 1 if char == '{' else -1
-        elif char in '()' and parens:
-            parens += 1 if char == '(' else -1
-        index += 1
+    for _index, new_braces, new_parens in iter_brace_depths(line, braces, parens):
+        braces, parens = new_braces, new_parens
     return braces, parens
 
 
@@ -519,7 +599,10 @@ def trailing_comment_start(value: str, *, skip_pragma: bool = False) -> int:
     # a '#' inside single or double quotes is string text, not a comment
     # start, so a macro use after it on the same line is not lost (#549).
     # A quote only opens outside a macro body; inside one it is body text.
-    quote: str | None = None
+    # A quoted span is jumped over whole with the lexer's quoted-span
+    # rule, instead of walking its characters here; a backslash escapes
+    # the next character inside double quotes only, as in shell, while
+    # inside single quotes it is literal text.
     i = 0
     while i < end:
         char = value[i]
@@ -527,15 +610,12 @@ def trailing_comment_start(value: str, *, skip_pragma: bool = False) -> int:
             # an escaped character never opens or closes a quote
             i += 2
             continue
-        if quote is not None:
-            if char == quote:
-                quote = None
-        elif char in '\'"' and open_macro_bodies(value[:i]) == (0, 0):
-            quote = char
-        elif char == '#':
+        if char in '\'"' and open_macro_bodies(value[:i]) == (0, 0):
+            i = _lex_quoted(value, i, char, char == '"')
+            continue
+        if char == '#':
             if (
-                quote is None
-                and (i == 0 or value[i - 1] in ' \t')
+                (i == 0 or value[i - 1] in ' \t')
                 and open_macro_bodies(value[:i]) == (0, 0)
                 and not (
                     skip_pragma
