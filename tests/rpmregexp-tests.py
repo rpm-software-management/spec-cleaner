@@ -104,6 +104,21 @@ class TestRegexp:
         # without argument-taking names nothing is shielded
         assert Regexp(['typelib']).re_braced_argument_macro is None
 
+    def test_macro_token_agrees_with_curlifier(self) -> None:
+        """Test that the parser and the curlifier agree on what a bare macro is."""
+        from spec_cleaner.rpmregexp import re_macro_token
+
+        # a name is a single digit or a letter/underscore followed by
+        # word characters, of any length: both sides accept these
+        for spelling in ('%a', '%1', '%ab', '%foo', '%_x', '%9', '%name'):
+            assert re_macro_token.match(spelling), spelling
+            assert Regexp.re_macro.search(f'echo {spelling} x'), spelling
+        # a digit-first multi-character spelling is a URL escape, not a
+        # macro: neither side claims it
+        for spelling in ('%20', '%123', '%1ab', '%0'):
+            assert not re_macro_token.match(spelling), spelling
+            assert not Regexp.re_macro.search(f'echo {spelling} x'), spelling
+
     def test_spec_prep_options(self) -> None:
         """Test that %prep with append/prepend options is recognised as a section."""
         prep = Regexp.re_spec_prep.match

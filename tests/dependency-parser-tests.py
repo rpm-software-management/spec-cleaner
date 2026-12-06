@@ -70,6 +70,24 @@ class TestDependencyParser:
     @pytest.mark.parametrize(
         'line, expected',
         [
+            # one- and two-character macros are macros too, so the line
+            # parses instead of being silently left unprocessed
+            ('foo %a bar', [('foo', None, None), ('%a', None, None), ('bar', None, None)]),
+            ('foo %1 bar', [('foo', None, None), ('%1', None, None), ('bar', None, None)]),
+            ('foo %ab bar', [('foo', None, None), ('%ab', None, None), ('bar', None, None)]),
+            ('foo %?bar baz', [('foo', None, None), ('%?bar', None, None), ('baz', None, None)]),
+            ('foo %a >= 1.0', [('foo', None, None), ('%a', '>=', '1.0')]),
+        ],
+    )
+    def test_short_bare_macros_parse(
+        self, line: str, expected: list[tuple[str, str | None, str | None]]
+    ) -> None:
+        """Test that short bare macros parse instead of failing the line."""
+        assert DependencyParser(line).parsed == expected
+
+    @pytest.mark.parametrize(
+        'line, expected',
+        [
             # the gcc shape: the invocation and its argument are one dependency
             (
                 '%selfconflict libgcc_s%{libgcc_s}',

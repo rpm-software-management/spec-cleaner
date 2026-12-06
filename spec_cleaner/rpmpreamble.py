@@ -21,6 +21,7 @@ from .rpmhelpers import (
     trailing_comment_start,
 )
 from .rpmpreambleelements import MacroLine, RpmPreambleElements, Unit
+from .rpmregexp import braced_argument_macro_patterns
 from .rpmrequirestoken import RpmRequiresToken
 from .rpmsection import Section
 
@@ -112,14 +113,7 @@ class RpmPreamble(Section):
         # unbraced form here
         self.macros_with_arg: list[str] = options['macros_with_arg']
         self.re_macro_with_arg_braced: re.Pattern[str] | None
-        if self.macros_with_arg:
-            self.re_macro_with_arg_braced = re.compile(
-                r'%{('
-                + '|'.join(re.escape(name) for name in self.macros_with_arg)
-                + r')}(?!\w)(?!\s+\S)'
-            )
-        else:
-            self.re_macro_with_arg_braced = None
+        _, self.re_macro_with_arg_braced = braced_argument_macro_patterns(self.macros_with_arg)
         # are we supposed to keep empty lines intact?
         self.keep_space: bool = options['keep_space']
         # do we want to remove groups from the specfile?

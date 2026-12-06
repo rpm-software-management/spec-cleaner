@@ -40,6 +40,45 @@ SECTION_NAMES = frozenset(
 )
 
 
+# One bare-macro-token grammar, shared by the dependency parser, the
+# curlifier (Regexp.re_macro) and the token formatter, so all three agree
+# on what a macro spelling is. A name is a single digit (a positional
+# argument; %20 is a URL escape, not a macro) or a letter/underscore
+# followed by word characters, of any length: one- and two-character
+# macros are macros too.
+MACRO_POSITIONAL = r'[1-9](?!\w)'
+MACRO_WORD_NAME = r'[a-zA-Z_]\w*'
+re_macro_token = re.compile(r'%[?]?(?:' + MACRO_POSITIONAL + '|' + MACRO_WORD_NAME + r')')
+
+
+def braced_argument_macro_patterns(
+    names: list[str],
+) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    """
+    Build the two braced-argument-macro patterns for one names list.
+
+    The first keeps the braces on a braced use of an argument-taking
+    macro where the following tokens would be captured as its arguments;
+    the second unbraces such a use before dependency parsing where it
+    closes the value or is glued to a delimiter. They are built here
+    together, so the two rules cannot drift apart; they overlap only
+    on a braced use glued to a quote, which both patterns accept.
+
+    Args:
+        names: The names of the macros that take arguments.
+
+    Returns:
+        The keep-braces pattern and the unbrace-before-parse pattern,
+        or (None, None) when there are no names.
+    """
+    if not names:
+        return None, None
+    joined = '|'.join(re.escape(name) for name in names)
+    keep = re.compile(r'(?<!%)%{(' + joined + r')}(?=\w|\s+\S|["\'])')
+    unbrace = re.compile(r'%{(' + joined + r')}(?!\w)(?!\s+\S)')
+    return keep, unbrace
+
+
 class Regexp:
     """
     Singleton containing all regular expressions compiled in one run.
@@ -483,9 +522,12 @@ class Regexp:
         #   where : is used after macro declaration we should not curlify
         r'(^|([^%:]))'
         +
-        # macro itself:
-        # '%' followed by either a single digit (%20 is rather an url escape)
-        r'%([1-9](?!\w)|'
+        # macro itself: '%' followed by either a name from the shared
+        # macro-token grammar (a single digit, or a letter/underscore
+        # followed by word characters)
+        r'%('
+        + MACRO_POSITIONAL
+        + '|'
         +
         # or a file directive with its possibly space separated argument
         r'(?:attr|caps|config|defattr|lang|verify)\s*\([^)]*\)|'
@@ -496,7 +538,8 @@ class Regexp:
         # never a bare reference, so it is not matched for curlification;
         # the possessive quantifier keeps the lookahead aimed at the
         # whole name instead of letting the match shorten it
-        r'[a-zA-Z_]\w*+(?!\()'
+        MACRO_WORD_NAME
+        + r'+(?!\()'
         +
         # beyond the end of the macro
         r')(|(\W))'
@@ -571,10 +614,4 @@ class Regexp:
         # a use glued to a delimiter or closing a line takes no
         # arguments in either spelling and is not matched here
         self.re_braced_argument_macro: re.Pattern[str] | None
-        if argument_macros:
-            names = '|'.join(re.escape(name) for name in argument_macros)
-            self.re_braced_argument_macro = re.compile(
-                r'(?<!%)%{(' + names + r')}(?=\w|\s+\S|["\'])'
-            )
-        else:
-            self.re_braced_argument_macro = None
+        self.re_braced_argument_macro, _ = braced_argument_macro_patterns(argument_macros or [])
