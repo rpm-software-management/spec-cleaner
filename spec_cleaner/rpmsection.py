@@ -740,7 +740,8 @@ class Section:
         # a bare cargo build/test use with arguments behind it is broken
         # rpm: the tokens are parsed as the macro's options, so give them
         # the -- separator the braced use does not need (gh#540)
-        head = _RE_BARE_CARGO_ARGS.sub(r'%\1 --', head)
+        if '%cargo_' in head:
+            head = _RE_BARE_CARGO_ARGS.sub(r'%\1 --', head)
         # re-create the line back
         result = head + tail
         # a shield may wrap text holding an earlier placeholder; each pass unwraps one level
@@ -905,6 +906,9 @@ class Section:
         Returns:
             The processed line.
         """
+        # Only the two legacy macro aliases can match without a path separator.
+        if '/' not in line and '_exec_prefix' not in line and '_initrddir' not in line:
+            return line
         # each rewrite only holds while the macros it reads and writes keep their default values
         rules = (
             (self.reg.re_oldprefix, r'%{_prefix}\1', ('_exec_prefix', '_prefix')),
