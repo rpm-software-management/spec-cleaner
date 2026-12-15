@@ -2,7 +2,7 @@
 
 import time
 
-from spec_cleaner.rpmregexp import Regexp
+from spec_cleaner.rpmregexp import Regexp, braced_argument_macro_patterns
 
 
 class TestRegexp:
@@ -103,6 +103,18 @@ class TestRegexp:
         assert not shielded('echo %%{typelib} = 1')
         # without argument-taking names nothing is shielded
         assert Regexp(['typelib']).re_braced_argument_macro is None
+
+    def test_argument_patterns_follow_local_definitions(self) -> None:
+        """A later spec's macro names must not change either pattern for an earlier spec."""
+        names = ['local_one']
+        keep, unbrace = braced_argument_macro_patterns(names)
+        names[0] = 'local_two'
+        other_keep, other_unbrace = braced_argument_macro_patterns(names)
+        assert keep and unbrace and other_keep and other_unbrace
+        assert keep.findall('%{local_one} %{local_two} = 1') == ['local_one']
+        assert other_keep.findall('%{local_one} %{local_two} = 1') == ['local_two']
+        assert unbrace.findall('%{local_one}-%{local_two}') == ['local_one']
+        assert other_unbrace.findall('%{local_one}-%{local_two}') == ['local_two']
 
     def test_macro_token_agrees_with_curlifier(self) -> None:
         """Test that the parser and the curlifier agree on what a bare macro is."""

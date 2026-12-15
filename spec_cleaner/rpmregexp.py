@@ -1,6 +1,7 @@
 # vim: set ts=4 sw=4 et: coding=UTF-8
 
 import re
+from functools import lru_cache
 
 SECTION_NAMES = frozenset(
     (
@@ -71,6 +72,14 @@ def braced_argument_macro_patterns(
         The keep-braces pattern and the unbrace-before-parse pattern,
         or (None, None) when there are no names.
     """
+    return _braced_argument_macro_patterns(tuple(names))
+
+
+@lru_cache(maxsize=8)
+def _braced_argument_macro_patterns(
+    names: tuple[str, ...],
+) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+    """Reuse the vendored patterns without retaining every spec's local definitions."""
     if not names:
         return None, None
     joined = '|'.join(re.escape(name) for name in names)
