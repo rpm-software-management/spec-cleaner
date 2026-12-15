@@ -161,6 +161,9 @@ def load_macro_functions() -> list[str]:
     return _cached_datafile(MACRO_FUNCTIONS, load)
 
 
+_RE_MACROFUNC = re.compile(r'^\s*%(?:define|global)\s+(\w+)\(')
+
+
 def find_macros_with_arg(spec: str) -> list[str]:
     """
     Create a list of all macro functions in the spec file.
@@ -171,15 +174,13 @@ def find_macros_with_arg(spec: str) -> list[str]:
     Returns:
         A list of such macro functions.
     """
-    macrofuncs: list[str] = []
-
-    re_spec_macrofunc = re.compile(r'^\s*%(?:define|global)\s+(\w+)\(.*')
     with open_stringio_spec(spec) as f:
-        for line in (i.rstrip('\n') for i in f):
-            found_macro = re_spec_macrofunc.sub(r'\1', line)
-            if found_macro != line:
-                macrofuncs += [found_macro]
-    return macrofuncs
+        return declared_macrofuncs(f)
+
+
+def declared_macrofuncs(lines: Iterable[str]) -> list[str]:
+    """Collect explicit argument lists even on physical continuation lines."""
+    return [match.group(1) for line in lines if (match := _RE_MACROFUNC.match(line))]
 
 
 def find_bracketing_macrofuncs(spec: str) -> list[str]:
@@ -201,17 +202,17 @@ def find_bracketing_macrofuncs(spec: str) -> list[str]:
     Returns:
         A list of such macro functions.
     """
-    macrofuncs: list[str] = []
-
-    re_spec_macrofunc = re.compile(r'^\s*%(?:define|global)\s+(\w+)\(')
-    re_spec_define = re.compile(r'^\s*%(?:define|global)\s+(\w+)\s*(.*)$')
     with open_stringio_spec(spec) as f:
-        lines = [line.rstrip('\n') for line in f]
-    index = 0
-    while index < len(lines):
-        line = lines[index]
-        index += 1
-        declared = re_spec_macrofunc.match(line)
+        return bracketing_macrofuncs(f)
+
+
+def bracketing_macrofuncs(lines: Iterable[str]) -> list[str]:
+    """Collect declared and argument-consuming macros, joining continued bodies."""
+    macrofuncs: list[str] = []
+    re_spec_define = re.compile(r'^\s*%(?:define|global)\s+(\w+)\s*(.*)$')
+    remaining = iter(lines)
+    for line in remaining:
+        declared = _RE_MACROFUNC.match(line)
         if declared:
             macrofuncs += [declared.group(1)]
             continue
@@ -219,9 +220,8 @@ def find_bracketing_macrofuncs(spec: str) -> list[str]:
         if define:
             body = define.group(2)
             # a definition body continues while its lines end in a backslash
-            while body.endswith('\\') and index < len(lines):
-                body += '\n' + lines[index]
-                index += 1
+            while body.endswith('\\') and (following := next(remaining, None)) is not None:
+                body += '\n' + following.rstrip('\n')
             if re_macro_arg_ref.search(strip_lua_bodies(body)):
                 macrofuncs += [define.group(1)]
     return macrofuncs

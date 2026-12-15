@@ -16,8 +16,8 @@ from .rpmdescription import RpmDescription
 from .rpmexception import RpmExceptionError
 from .rpmfiles import RpmFiles
 from .rpmhelpers import (
-    find_bracketing_macrofuncs,
-    find_macros_with_arg,
+    bracketing_macrofuncs,
+    declared_macrofuncs,
     fix_license,
     load_keywords_whitelist,
     load_macro_functions,
@@ -104,7 +104,8 @@ class RpmSpecCleaner:
         self.options['license'] = None
         self.options['subpkglicense'] = False
 
-        # Compile keywords for unbracing
+        # Both macro scans and the formatter must see the same input.
+        self.fin = open_stringio_spec(self.options['specfile'])
         self.options['unbrace_keywords'] = self._unbrace_keywords()
 
         # Load all the remaining file operations
@@ -134,7 +135,6 @@ class RpmSpecCleaner:
             self.options['diff_prog'] += ' -f'
 
         self.reg = self.options['reg']
-        self.fin = open_stringio_spec(self.options['specfile'])
 
         # Section starts detection
         self.section_starts = [
@@ -215,8 +215,10 @@ class RpmSpecCleaner:
         """
         keywords = load_keywords_whitelist()
         vendored_macrofuncs = load_macro_functions()
-        spec_macrofuncs = find_macros_with_arg(self.options['specfile'])
-        bracketing_macrofuncs = find_bracketing_macrofuncs(self.options['specfile'])
+        spec_macrofuncs = declared_macrofuncs(self.fin)
+        self.fin.seek(0)
+        bracketed = bracketing_macrofuncs(self.fin)
+        self.fin.seek(0)
         # the dependency parser needs the macro functions on their own,
         # without the unbracing keywords mixed in; it learns them from
         # the vendored snapshot, which names the argument-taking macros
@@ -224,7 +226,7 @@ class RpmSpecCleaner:
         self.options['macros_with_arg'] = vendored_macrofuncs + spec_macrofuncs
         # the bracketing exclusions are protection only and cover the
         # spec's own argument-consuming definitions on top of that
-        derived = vendored_macrofuncs + bracketing_macrofuncs
+        derived = vendored_macrofuncs + bracketed
         # the argument-taking names on their own: a braced use of one of
         # them keeps its braces where the following tokens are not its
         # arguments (see Regexp.re_braced_argument_macro)
