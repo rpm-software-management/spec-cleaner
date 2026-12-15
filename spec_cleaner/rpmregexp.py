@@ -84,17 +84,24 @@ def get_argument_macros(names: tuple[str, ...]) -> 'ArgumentMacros':
 class ArgumentMacros:
     """Avoid compiling the large alternations for specs without braced argument macros."""
 
+    _KEEP_SUFFIX = r'(?=\w|\s+\S|["\'])'
+    _KEEP_CANDIDATE = re.compile(r'(?<!%)%{([^{}]*)}' + _KEEP_SUFFIX)
+
     def __init__(self, names: tuple[str, ...]) -> None:
         """Snapshot the names before deferring compilation."""
         self._names = names
         self._lookup = frozenset(names)
         self._simple = all('{' not in name and '}' not in name for name in names)
 
-    def present_in(self, line: str) -> bool:
-        """Check candidate names only; the patterns decide which contexts match."""
-        return '%{' in line and (
-            not self._simple or not self._lookup.isdisjoint(re.findall(r'%{([^{}]*)}', line))
-        )
+    def present_in(self, line: str, *, keep_braces: bool = False) -> bool:
+        """Ignore delimiter-glued uses when checking whether a shield is needed."""
+        if '%{' not in line:
+            return False
+        if not self._simple:
+            return True
+        if keep_braces:
+            return not self._lookup.isdisjoint(self._KEEP_CANDIDATE.findall(line))
+        return not self._lookup.isdisjoint(re.findall(r'%{([^{}]*)}', line))
 
     @cached_property
     def patterns(self) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
@@ -102,7 +109,7 @@ class ArgumentMacros:
         if not self._names:
             return None, None
         joined = '|'.join(re.escape(name) for name in self._names)
-        keep = re.compile(r'(?<!%)%{(' + joined + r')}(?=\w|\s+\S|["\'])')
+        keep = re.compile(r'(?<!%)%{(' + joined + r')}' + self._KEEP_SUFFIX)
         unbrace = re.compile(r'%{(' + joined + r')}(?!\w)(?!\s+\S)')
         return keep, unbrace
 
