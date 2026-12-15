@@ -32,8 +32,7 @@ class RpmPackage(RpmPreamble):
         # keep_space stores empty lines as '', so only None marks the first line.
         if self.previous_line is None:
             Section.add(self, line)
-            match = self.reg.re_lang_package_name.search(line)
-            if match:
+            if match := self.reg.re_lang_package_name.search(line):
                 name = self.reg.re_macro_spelling.sub(r'%{\1}', match.group(1))
                 self._lang_package = self.options['lang_package'] & {f'{name}-lang'}
                 self.paragraph.lang_package = self._lang_package

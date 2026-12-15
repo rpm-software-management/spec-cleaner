@@ -393,16 +393,13 @@ class Section:
         (#!BuildRequires:) carries the same file dependency, inside a
         one-line conditional too (%{?with_foo:#!BuildRequires: /usr/bin/foo}).
         """
-        match = self.reg.re_buildrequires.match(line)
-        if match:
+        if match := self.reg.re_buildrequires.match(line):
             return match.group(2)
-        cond = self.reg.re_onelinecond_dep.match(line)
-        if cond:
+        if cond := self.reg.re_onelinecond_dep.match(line):
             # the matched prefix ends at the tag colon
             if self.reg.re_buildrequires_tag_end.search(cond.group(0)):
                 return line[cond.end() :]
-        pragma_cond = self.reg.re_onelinecond_buildrequires_pragma.match(line)
-        if pragma_cond:
+        if pragma_cond := self.reg.re_onelinecond_buildrequires_pragma.match(line):
             return pragma_cond.group(1)
         return None
 
@@ -731,12 +728,8 @@ class Section:
         # so, for now, put braces around everything, what looks like macro,
         previous = head
 
-        while True:
-            head = self.reg.re_macro.sub(r'\1%{\3}\4', head)
-            if head == previous:
-                break
-            else:
-                previous = head
+        while (head := self.reg.re_macro.sub(r'\1%{\3}\4', head)) != previous:
+            previous = head
 
         # and replace back known keywords to braceless state again
         head = self.reg.re_unbrace_keywords.sub(r'%\1', head)

@@ -348,8 +348,7 @@ class RpmPreambleElements:
         a macro body is body text, not a comment start, so a dep value
         keeps its full text for the sort classification.
         """
-        start = trailing_comment_start(value)
-        if start < 0:
+        if (start := trailing_comment_start(value)) < 0:
             return value
         return value[:start].strip()
 
@@ -383,8 +382,7 @@ class RpmPreambleElements:
 
         # Special case is the category grouping where we have to get the number in
         # after the value
-        match = self.reg.re_source.match(check_key)
-        if match:
+        if match := self.reg.re_source.match(check_key):
             value = match.group(1)
             if not value:
                 value = '1'
@@ -542,8 +540,7 @@ class RpmPreambleElements:
                 # entry is kept whole as a string); an identical line
                 # stored earlier makes this one a duplicate and the
                 # comments merge the same way they do for tokens
-                line = RpmPreambleElements._plain_line(element)
-                if line is not None:
+                if (line := RpmPreambleElements._plain_line(element)) is not None:
                     for index, item in enumerate(results):
                         if RpmPreambleElements._plain_line(item) == line:
                             results[index] = RpmPreambleElements._absorb_line_comments(
@@ -684,8 +681,7 @@ class RpmPreambleElements:
         package_name: str | None = None
         for group in self.items['name']:
             # the flattened name group ends in the Name line itself
-            match = self.reg.re_name.match(add_group(group)[-1])  # type: ignore[arg-type]
-            if match and match.group(1):
+            if (match := self.reg.re_name.match(add_group(group)[-1])) and match.group(1):  # type: ignore[arg-type]
                 package_name = match.group(1)
                 break
         kept: list[GroupItem] = []
@@ -696,8 +692,7 @@ class RpmPreambleElements:
                 if isinstance(item, RpmRequiresToken):
                     dep_name = item.name
                 elif isinstance(item, str) and not item.startswith('#'):
-                    match = self.reg.re_recommends.match(item)
-                    if match:
+                    if match := self.reg.re_recommends.match(item):
                         # a line kept whole as one string (an rpm call, or
                         # a value the parser rejected) may hold several
                         # deps, so drop it only when it is a single one
@@ -724,9 +719,8 @@ class RpmPreambleElements:
 
     def _bcond_switch(self, line: str) -> list[str]:
         """List the with_ switch the %bcond line defines."""
-        match = self.reg.re_bcond_with.match(line)
-        if match and match.group(3).split():
-            return ['with_' + match.group(3).split()[0]]
+        if (match := self.reg.re_bcond_with.match(line)) and (words := match.group(3).split()):
+            return ['with_' + words[0]]
         return []
 
     def _macro_definitions(self, line: str) -> list[str]:
@@ -958,8 +952,7 @@ class RpmPreambleElements:
                 # the canonical order sorts these categories and drops
                 # duplicates; source order keeps the lines as written
                 # but still drops exact duplicates
-                text = tuple(str(line) for line in group_lines)
-                if text in seen:
+                if (text := tuple(str(line) for line in group_lines)) in seen:
                     continue
                 seen.add(text)
             lines += self._run_global_list_operations(category, group_lines)

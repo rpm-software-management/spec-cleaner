@@ -273,8 +273,7 @@ class RpmSpecCleaner:
         self.options['lang_package'] = set()
         main_name = None
         for line in self.fin:
-            match = self.reg.re_name.match(line)
-            if match and main_name is None:
+            if (match := self.reg.re_name.match(line)) and main_name is None:
                 main_name = self.reg.re_macro_spelling.sub(r'%{\1}', match.group(1))
             if self.reg.re_lang_package.match(line):
                 match = self.reg.re_lang_package_name.search(line)
@@ -294,8 +293,7 @@ class RpmSpecCleaner:
         """
         self.options['defined_macros'] = set()
         for line in self.fin:
-            match = self.reg.re_macro_definition.match(line.lstrip())
-            if match:
+            if match := self.reg.re_macro_definition.match(line.lstrip()):
                 self.options['defined_macros'].add(match.group(1))
         self.fin.seek(0)
 
@@ -310,8 +308,12 @@ class RpmSpecCleaner:
         has_patch0 = False
         for line in self.fin:
             line = line.rstrip()
-            match = self.reg.re_patch.match(line)
-            if match and not match.group(1) and match.group(2) and int(match.group(2)) == 0:
+            if (
+                (match := self.reg.re_patch.match(line))
+                and not match.group(1)
+                and match.group(2)
+                and int(match.group(2)) == 0
+            ):
                 has_patch0 = True
             is_patch = line.startswith('%patch ') or line == '%patch'
             if is_patch and not RpmPrep._has_patch_number(line):
@@ -357,12 +359,10 @@ class RpmSpecCleaner:
             if in_prose:
                 continue
             line = Section._strip_trailing_comment(line)
-            match = self.reg.re_name.match(line)
-            if match and self._is_perl_name(match.group(1)):
+            if (match := self.reg.re_name.match(line)) and self._is_perl_name(match.group(1)):
                 self.options['perl_package'] = True
                 break
-            match = self.reg.re_package_n.match(line)
-            if match and self._is_perl_name(match.group(1)):
+            if (match := self.reg.re_package_n.match(line)) and self._is_perl_name(match.group(1)):
                 self.options['perl_package'] = True
                 break
             if self.reg.re_perl_macro.search(line):
@@ -501,20 +501,16 @@ class RpmSpecCleaner:
         if self._is_clean_codeblock_end(line):
             return None
 
-        resume = self._check_section_resume(line)
-        if resume:
+        if resume := self._check_section_resume(line):
             return resume
 
-        breakout = self._check_condition_breakout(line)
-        if breakout:
+        if breakout := self._check_condition_breakout(line):
             return breakout
 
-        section_start = self._check_section_start(line)
-        if section_start:
+        if section_start := self._check_section_start(line):
             return section_start
 
-        copyright_transition = self._check_copyright_transition(line)
-        if copyright_transition:
+        if copyright_transition := self._check_copyright_transition(line):
             return copyright_transition
 
         if self._detect_preamble_section(line):
@@ -711,8 +707,7 @@ class RpmSpecCleaner:
         does not end the token; the closing brace rides on the last
         argument and is stripped from it.
         """
-        args = line.split()
-        if not args:
+        if not (args := line.split()):
             return None
         if args[0] in ('%ldconfig_scriptlets', '%{ldconfig_scriptlets}'):
             return self._ldconfig_package(' '.join(args[1:]))
@@ -799,8 +794,7 @@ class RpmSpecCleaner:
             # names it absolutely, so '%post foo' (demo-foo) and
             # '%postun -n foo' (foo) are different packages and must
             # not merge
-            key = (tuple(branches), half[1])
-            if key not in waiting:
+            if (key := (tuple(branches), half[1])) not in waiting:
                 waiting[key] = (i, half[0])
             elif waiting[key][1] != half[0] and not lines[i - 1].startswith('#'):
                 merged[waiting.pop(key)[0]] = f'%ldconfig_scriptlets {half[1]}'.rstrip()
@@ -867,11 +861,10 @@ class RpmSpecCleaner:
             line = line.rstrip('\n')
             line = line.rstrip('\r')
 
-            new_class = self._detect_new_section(line)
             # Following line is debug output with class info
             # USE: 'spec-cleaner file > /dev/null' to see the stderr output
             # sys.stderr.write("class: '{0}' line: '{1}'\n".format(new_class, line))
-            if new_class:
+            if new_class := self._detect_new_section(line):
                 resumed = self._resuming
                 self._resuming = False
                 self.current_section.output(

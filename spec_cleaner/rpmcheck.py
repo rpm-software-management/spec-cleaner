@@ -131,8 +131,7 @@ class RpmCheck(Section):
             The arguments with flags stripped up to the first boundary,
             quoted arguments left untouched.
         """
-        boundary = self._first_shell_separator(args)
-        if boundary is None:
+        if (boundary := self._first_shell_separator(args)) is None:
             head, tail = args, ''
         else:
             head, tail = args[:boundary], args[boundary:]
@@ -194,13 +193,11 @@ class RpmCheck(Section):
         """
         segments: list[str] = []
         rest = line
-        while True:
-            boundary = RpmCheck._first_shell_separator(rest)
-            if boundary is None:
-                segments.append(rest)
-                return segments
+        while (boundary := RpmCheck._first_shell_separator(rest)) is not None:
             segments.append(rest[:boundary])
             rest = rest[boundary + 1 :]
+        segments.append(rest)
+        return segments
 
     @staticmethod
     def _split_quoted(args: str) -> list[tuple[str, bool]]:

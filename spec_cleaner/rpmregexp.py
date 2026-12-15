@@ -632,8 +632,7 @@ class Regexp:
         # rpm matches section names in any case, macro names only exactly:
         # %{PATCH1} is the patch path, not the %patch1 directive
         alternatives = [k for k in keywords if k not in SECTION_NAMES]
-        sections = [k for k in keywords if k in SECTION_NAMES]
-        if sections:
+        if sections := [k for k in keywords if k in SECTION_NAMES]:
             alternatives.append('(?i:' + '|'.join(sections) + ')')
         # a use glued to a word character keeps its braces: the
         # unbraced form would merge the suffix into the macro name,
