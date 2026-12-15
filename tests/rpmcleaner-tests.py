@@ -5,12 +5,37 @@ import os
 import re
 import sys
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, TextIO, cast
 
 import pytest
 
 from spec_cleaner.rpmcleaner import RpmSpecCleaner
 from spec_cleaner.rpmexception import RpmExceptionError
+
+
+def test_macro_scans_share_the_input_snapshot(
+    default_options: Callable[..., dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A replacement after the first read must not mix two specs in one run."""
+    options = default_options()
+    path = Path(options['specfile'])
+    original = '%define local_declared() %1\n%global local_wrapper %*\nName: original\n'
+    path.write_text(original)
+
+    def open_spec(name: str, *, encoding: str) -> TextIO:
+        if Path(name) != path:
+            return open(name, encoding=encoding)
+        contents = path.read_text(encoding=encoding)
+        path.write_text('Name: replacement\n')
+        return io.StringIO(contents)
+
+    monkeypatch.setattr('spec_cleaner.fileutils.open', open_spec, raising=False)
+    cleaner = RpmSpecCleaner(options)
+    assert 'local_declared' in cleaner.options['macros_with_arg']
+    assert 'local_wrapper' not in cleaner.options['macros_with_arg']
+    assert 'local_wrapper' in cleaner.options['argument_macros']
+    assert cleaner.fin.read() == original
 
 
 @pytest.mark.parametrize(
