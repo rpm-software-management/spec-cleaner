@@ -304,8 +304,7 @@ def all_binaries(owners: Owners, locations: Locations) -> list[Binary]:
     """
     binaries: list[Binary] = []
     for (name, arch), files in sorted(owners.items()):
-        loc = locations.get((name, arch))
-        if loc is None:
+        if (loc := locations.get((name, arch))) is None:
             print(
                 f'warning: {name} ({arch}) installs macro files but has '
                 'no location in the primary data; skipped',
@@ -361,8 +360,8 @@ def extract_files(data: bytes, wanted: list[str]) -> dict[str, bytes]:
         body_start = (name_start + namesize + 3) & ~3
         if name == 'TRAILER!!!':
             break
-        if name.lstrip('./') in wanted_set:
-            found[name.lstrip('./')] = data[body_start : body_start + filesize]
+        if (path := name.lstrip('./')) in wanted_set:
+            found[path] = data[body_start : body_start + filesize]
         pos = (body_start + filesize + 3) & ~3
     return found
 
@@ -377,11 +376,7 @@ def strip_lua(text: str) -> str:
     """
     out: list[str] = []
     i = 0
-    while True:
-        j = text.find('%{lua:', i)
-        if j < 0:
-            out.append(text[i:])
-            return ''.join(out)
+    while (j := text.find('%{lua:', i)) >= 0:
         out.append(text[i:j])
         depth = 0
         k = j + 1
@@ -394,6 +389,8 @@ def strip_lua(text: str) -> str:
                     break
             k += 1
         i = k + 1
+    out.append(text[i:])
+    return ''.join(out)
 
 
 def parse_macro_text(text: str, into: set[str]) -> None:
@@ -405,8 +402,7 @@ def parse_macro_text(text: str, into: set[str]) -> None:
         i += 1
         if line.startswith('#') or not line.startswith('%'):
             continue
-        m = DEFINE_RE.match(line) or DEF_RE.match(line)
-        if not m:
+        if not (m := DEFINE_RE.match(line) or DEF_RE.match(line)):
             continue
         name, args, body = m.group(1), m.group(2), m.group(3) or ''
         while body.endswith('\\') and i < len(lines):
@@ -440,8 +436,7 @@ def collect_macro_names(repo: str, workdir: str, binaries: list[Binary]) -> tupl
             payload = rpm_payload(fh.read())
         found = extract_files(payload, files)
         for content in found.values():
-            digest = hashlib.sha256(content).digest()
-            if digest in seen_contents:
+            if (digest := hashlib.sha256(content).digest()) in seen_contents:
                 continue
             seen_contents.add(digest)
             files_seen += 1

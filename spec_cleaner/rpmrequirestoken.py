@@ -76,8 +76,7 @@ class RpmRequiresToken:
             name = 'pkgconfig'
 
         # replace 'packageand(pkgA:pkgB)' with '(pkgA and pkgB)' - new in RPM 4.13
-        match = Regexp.re_packageand.match(name)
-        if match:
+        if match := Regexp.re_packageand.match(name):
             name = f'({match.group(1)} and {match.group(2)})'
             # macros inside packageand() are shielded from brace expansion by
             # the ':' separator, so brace them here to keep the output stable

@@ -306,8 +306,7 @@ class RpmPreamble(Section):
                 if self._is_comment_line(line) and self._has_macro_invocation(line):
                     return
         for element in conditions[1:-1]:
-            lines = element if isinstance(element, list) else [element]
-            if not lines:
+            if not (lines := element if isinstance(element, list) else [element]):
                 continue
             *leading, last = [str(item) for item in lines]
             # leading lines of a middle element must be comments or blank
@@ -349,15 +348,13 @@ class RpmPreamble(Section):
         if self.reg.re_pypi_hashed.match(parsed.path):
             return url
 
-        match = self.reg.re_pypi_type.match(parsed.path)
-        if match:
+        if match := self.reg.re_pypi_type.match(parsed.path):
             pkg_type = match.group('type')
         else:
             pkg_type = 'source'
 
         filename = os.path.basename(parsed.path)
-        match = self.reg.re_pypi_modname.match(filename)
-        if match:
+        if match := self.reg.re_pypi_modname.match(filename):
             modname = match.group('pkgname')
         else:
             # no modname -> can't compile url
@@ -594,8 +591,7 @@ class RpmPreamble(Section):
         # They are not part of the dependency and would crash the parser.
         # Judge the closure on the code before the comment, or a closed
         # one-liner such as %{?with_foo: # comment} looks like an open block.
-        start = trailing_comment_start(value, skip_pragma=True)
-        if start < 0:
+        if (start := trailing_comment_start(value, skip_pragma=True)) < 0:
             return value, None
         return value[:start].strip(), value[start:].strip()
 
@@ -1066,8 +1062,7 @@ class RpmPreamble(Section):
         if self.minimal:
             return False
         value, trailing_comment = self._split_trailing_comment(match.group(1))
-        entries = self._split_dep_pragma_entries(value)
-        if not entries:
+        if not (entries := self._split_dep_pragma_entries(value)):
             return False
         plain: list[str] = []
         qualified: list[str] = []
@@ -1115,8 +1110,7 @@ class RpmPreamble(Section):
 
     def _handle_url(self, line: str) -> bool:
         """Handle URL tag, upgrading to https if reachable. Return True if handled."""
-        match = self.reg.re_url.match(line)
-        if not match:
+        if not (match := self.reg.re_url.match(line)):
             return False
         secure_url = self._make_secure_url(match.group(1), force_https=True)
         self._add_line_value_to('url', secure_url, key='URL')
@@ -1179,8 +1173,7 @@ class RpmPreamble(Section):
 
     def _handle_source(self, line: str) -> bool:
         """Handle Source tag with pypi and https enhancements. Return True if handled."""
-        match = self.reg.re_source.match(line)
-        if not match:
+        if not (match := self.reg.re_source.match(line)):
             return False
         source = match.group(2)
         secure_source_available = False
@@ -1211,8 +1204,7 @@ class RpmPreamble(Section):
 
     def _handle_patch(self, line: str) -> bool:
         """Handle Patch tag, numbering unnumbered patches. Return True if handled."""
-        match = self.reg.re_patch.match(line)
-        if not match:
+        if not (match := self.reg.re_patch.match(line)):
             return False
         number = match.group(2)
         # %prep applies the bare %patch as '%patch -P 0'
@@ -1229,8 +1221,7 @@ class RpmPreamble(Section):
 
     def _handle_buildoption_phase(self, line: str) -> bool:
         """Handle BuildOption tag. Return True if handled."""
-        match = self.reg.re_buildoption_phase.match(line)
-        if not match:
+        if not (match := self.reg.re_buildoption_phase.match(line)):
             return False
         value = match.group(2)
         self._add_line_value_to('buildoption_phase', value, key=f'BuildOption{match.group(1)}')
@@ -1262,56 +1253,61 @@ class RpmPreamble(Section):
 
     def _handle_patternprovides(self, line: str) -> bool:
         """Handle Provides with pattern macro. Return True if handled."""
-        match = self.reg.re_provides.match(line)
-        if not match or not self.reg.re_patternmacro.search(line):
+        if not (match := self.reg.re_provides.match(line)) or not self.reg.re_patternmacro.search(
+            line
+        ):
             return False
         self._add_line_value_to('patternprovides', match.group(1), key='Provides')
         return True
 
     def _handle_patternobsoletes_provides(self, line: str) -> bool:
         """Handle Provides with pattern obsolete. Return True if handled."""
-        match = self.reg.re_provides.match(line)
-        if not match or not self.reg.re_patternobsolete.search(line):
+        if not (
+            match := self.reg.re_provides.match(line)
+        ) or not self.reg.re_patternobsolete.search(line):
             return False
         self._add_line_value_to('patternobsoletes', match.group(1), key='Provides')
         return True
 
     def _handle_patternrequires(self, line: str) -> bool:
         """Handle Requires with pattern macro. Return True if handled."""
-        match = self.reg.re_requires.match(line)
-        if not match or not self.reg.re_patternmacro.search(line):
+        if not (match := self.reg.re_requires.match(line)) or not self.reg.re_patternmacro.search(
+            line
+        ):
             return False
         self._add_line_value_to('patternrequires', match.group(1), key='Requires')
         return True
 
     def _handle_patternrecommends(self, line: str) -> bool:
         """Handle Recommends with pattern macro. Return True if handled."""
-        match = self.reg.re_recommends.match(line)
-        if not match or not self.reg.re_patternmacro.search(line):
+        if not (match := self.reg.re_recommends.match(line)) or not self.reg.re_patternmacro.search(
+            line
+        ):
             return False
         self._add_line_value_to('patternrecommends', match.group(1), key='Recommends')
         return True
 
     def _handle_patternsuggests(self, line: str) -> bool:
         """Handle Suggests with pattern macro. Return True if handled."""
-        match = self.reg.re_suggests.match(line)
-        if not match or not self.reg.re_patternmacro.search(line):
+        if not (match := self.reg.re_suggests.match(line)) or not self.reg.re_patternmacro.search(
+            line
+        ):
             return False
         self._add_line_value_to('patternsuggests', match.group(1), key='Suggests')
         return True
 
     def _handle_patternobsoletes(self, line: str) -> bool:
         """Handle Obsoletes with pattern obsolete. Return True if handled."""
-        match = self.reg.re_obsoletes.match(line)
-        if not match or not self.reg.re_patternobsolete.search(line):
+        if not (
+            match := self.reg.re_obsoletes.match(line)
+        ) or not self.reg.re_patternobsolete.search(line):
             return False
         self._add_line_value_to('patternobsoletes', match.group(1), key='Obsoletes')
         return True
 
     def _handle_requires_eq(self, line: str) -> bool:
         """Handle Requires with = version. Return True if handled."""
-        match = self.reg.re_requires_eq.match(line)
-        if not match:
+        if not (match := self.reg.re_requires_eq.match(line)):
             return False
         # A trailing comment is not part of the value: judge the wrapper
         # brace on the code alone, or a comment after a closed wrapper
@@ -1331,8 +1327,7 @@ class RpmPreamble(Section):
 
     def _handle_requires_ge(self, line: str) -> bool:
         """Handle Requires with >= version. Return True if handled."""
-        match = self.reg.re_requires_ge.match(line)
-        if not match:
+        if not (match := self.reg.re_requires_ge.match(line)):
             return False
         # A trailing comment is not part of the value: judge the wrapper
         # brace on the code alone, or a comment after a closed wrapper
@@ -1394,8 +1389,7 @@ class RpmPreamble(Section):
             self._add_line_to('define', line)
 
         # catch "modname" for use in pypi url rewriting
-        match = self.reg.re_modname_define.match(line)
-        if match:
+        if match := self.reg.re_modname_define.match(line):
             # a macro value cannot be put into the url path
             self.modname = None if match.group(1).startswith('%') else match.group(1)
         return True
@@ -1408,8 +1402,7 @@ class RpmPreamble(Section):
 
     def _handle_prereq(self, line: str) -> bool:
         """Handle PreReq tag. Return True if handled."""
-        match = self.reg.re_prereq.match(line)
-        if not match:
+        if not (match := self.reg.re_prereq.match(line)):
             return False
         self._add_line_value_to('prereq', match.group(1))
         return True
@@ -1439,8 +1432,7 @@ class RpmPreamble(Section):
 
     def _handle_requires(self, line: str) -> bool:
         """Handle Requires tag, replacing pwdutils with shadow. Return True if handled."""
-        match = self.reg.re_requires.match(line)
-        if not match:
+        if not (match := self.reg.re_requires.match(line)):
             return False
         value = match.group(1)
         if not self.condition and not self.minimal:
@@ -1450,8 +1442,7 @@ class RpmPreamble(Section):
 
     def _handle_requires_phase(self, line: str) -> bool:
         """Handle Requires(phase) tag. Return True if handled."""
-        match = self.reg.re_requires_phase.match(line)
-        if not match:
+        if not (match := self.reg.re_requires_phase.match(line)):
             return False
         # Put the requires content properly as key for formatting
         value = match.group(2)
@@ -1462,24 +1453,21 @@ class RpmPreamble(Section):
 
     def _handle_provides(self, line: str) -> bool:
         """Handle Provides tag. Return True if handled."""
-        match = self.reg.re_provides.match(line)
-        if not match:
+        if not (match := self.reg.re_provides.match(line)):
             return False
         self._add_line_value_to('provides_obsoletes', match.group(1), key='Provides')
         return True
 
     def _handle_obsoletes(self, line: str) -> bool:
         """Handle Obsoletes tag. Return True if handled."""
-        match = self.reg.re_obsoletes.match(line)
-        if not match:
+        if not (match := self.reg.re_obsoletes.match(line)):
             return False
         self._add_line_value_to('provides_obsoletes', match.group(1), key='Obsoletes')
         return True
 
     def _handle_license(self, line: str) -> bool:
         """Handle License tag with format conversion. Return True if handled."""
-        match = self.reg.re_license.match(line)
-        if not match:
+        if not (match := self.reg.re_license.match(line)):
             return False
         # first convert the license string to proper format and then append
         value = match.groups()[len(match.groups()) - 1]
@@ -1494,8 +1482,7 @@ class RpmPreamble(Section):
 
     def _handle_release(self, line: str) -> bool:
         """Handle Release tag. Return True if handled."""
-        match = self.reg.re_release.match(line)
-        if not match:
+        if not (match := self.reg.re_release.match(line)):
             return False
         value = match.group(1)
         if re.search(r'[a-zA-Z\s]', value):
@@ -1506,8 +1493,7 @@ class RpmPreamble(Section):
 
     def _handle_summary_localized(self, line: str) -> bool:
         """Handle localized Summary tag. Return True if handled."""
-        match = self.reg.re_summary_localized.match(line)
-        if not match:
+        if not (match := self.reg.re_summary_localized.match(line)):
             return False
         # we need to know what language we need
         language = match.group(1)
@@ -1518,8 +1504,7 @@ class RpmPreamble(Section):
 
     def _handle_group(self, line: str) -> bool:
         """Handle Group tag with validation. Return True if handled."""
-        match = self.reg.re_group.match(line)
-        if not match:
+        if not (match := self.reg.re_group.match(line)):
             return False
         # remove groups if requested
         if not self.minimal and self.remove_groups:
@@ -1543,8 +1528,7 @@ class RpmPreamble(Section):
 
     def _handle_buildarch(self, line: str) -> bool:
         """Handle BuildArch/ExclusiveArch tags. Return True if handled."""
-        match = self.reg.re_buildarch.match(line)
-        if not match:
+        if not (match := self.reg.re_buildarch.match(line)):
             return False
         value = match.group(2)
         if value.startswith('noarch'):
@@ -1564,16 +1548,14 @@ class RpmPreamble(Section):
         """Handle remaining categories via table lookup, else misc. Always handles."""
         # Serial: is the obsolete name for Epoch:; rewrite to preserve the value
         # rather than dropping it (rpm >= 4.20 rejects Serial: as unknown tag).
-        match = self.reg.re_serial.match(line)
-        if match:
+        if match := self.reg.re_serial.match(line):
             self._add_line_value_to('epoch', match.group(1))
             return True
         # loop for all other matching categories which
         # do not require special attention
         # cleanup
         for _category, regexp in self.category_to_clean.items():
-            match = regexp.match(line)
-            if match:
+            if regexp.match(line):
                 # Minimal mode keeps BuildRoot: as written; the full run
                 # removes the obsolete tag.
                 if _category == 'buildroot' and self.minimal:
@@ -1584,8 +1566,7 @@ class RpmPreamble(Section):
 
         # simple matching
         for category, regexp in self.category_to_re.items():
-            match = regexp.match(line)
-            if match:
+            if match := regexp.match(line):
                 # instead of matching first group as there is only one,
                 # take the last group (including "whole match" if no groups present)
                 # (so I can have more advanced regexp for RPM tags)

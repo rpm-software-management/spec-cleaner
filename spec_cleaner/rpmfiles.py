@@ -109,11 +109,9 @@ class RpmFiles(Section):
             and not self.reg.re_file_qualifier.search(line)
         ):
             licences = ''
-            match = self.reg.re_doclicense.search(line)
-            while match:
+            while match := self.reg.re_doclicense.search(line):
                 licences += match.group()
                 line = self.reg.re_doclicense.sub('', line, 1)
-                match = self.reg.re_doclicense.search(line)
             Section.add(self, f'%license {licences}')
         return line
 
@@ -132,8 +130,7 @@ class RpmFiles(Section):
         underscores, so the name is the python module name.
         """
         name = '%{name}'
-        match = self.reg.re_python_sitelib_glob.match(line)
-        if match:
+        if match := self.reg.re_python_sitelib_glob.match(line):
             # try to use the python module name for the python sitelib
             # line, calculating the name from the spec file str.
             if self.spec:
@@ -144,8 +141,7 @@ class RpmFiles(Section):
                 if name.endswith('.spec'):
                     name = name[0 : -len('.spec')]
                 # remove python prefix if exists
-                prefix_match = self.reg.re_python_package_name.match(name)
-                if prefix_match:
+                if prefix_match := self.reg.re_python_package_name.match(name):
                     name = prefix_match.group(1)
                 name = name.replace('-', '_')
 

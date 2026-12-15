@@ -15,9 +15,9 @@ EXCEPTIONS = REPO_ROOT / 'spec_cleaner' / 'data' / 'license_exceptions.txt'
 
 def _exception_ids() -> list[str]:
     return [
-        line.strip()
+        stripped
         for line in EXCEPTIONS.read_text().splitlines()
-        if line.strip() and not line.startswith('#')
+        if (stripped := line.strip()) and not line.startswith('#')
     ]
 
 

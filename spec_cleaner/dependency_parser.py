@@ -69,8 +69,7 @@ def find_end_of_bracketed_macro(
 
 def consume_chars(regex: re.Pattern[str], string: str) -> tuple[str, str]:
     """Consume regex matches of all characters of a string."""
-    match = regex.match(string)
-    if match:
+    if match := regex.match(string):
         end = match.end()
         return string[0:end], string[end:]
     else:

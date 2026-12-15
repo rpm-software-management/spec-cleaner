@@ -110,13 +110,11 @@ def _cached_datafile(name: str, loader: Callable[[], _LoadedData]) -> _LoadedDat
     Returns:
         A top-level copy of the memoized result.
     """
-    identity = stat_datafile(name)
-    if identity is None:
+    if (identity := stat_datafile(name)) is None:
         # no candidate exists, or the file layer is mocked away in a test:
         # never cache, so the error (or the mock) is produced fresh
         return loader()
-    key = (name, identity)
-    if key not in _read_cache:
+    if (key := (name, identity)) not in _read_cache:
         _read_cache[key] = loader()
     cached = _read_cache[key]
     # the cache replays the loader's own type; only the copy is untyped
@@ -156,7 +154,9 @@ def load_macro_functions() -> list[str]:
 
     def load() -> list[str]:
         with open_datafile(MACRO_FUNCTIONS) as f:
-            return [line.strip() for line in f if line.strip() and not line.startswith('#')]
+            return [
+                stripped for line in f if (stripped := line.strip()) and not line.startswith('#')
+            ]
 
     return _cached_datafile(MACRO_FUNCTIONS, load)
 
@@ -212,12 +212,10 @@ def bracketing_macrofuncs(lines: Iterable[str]) -> list[str]:
     re_spec_define = re.compile(r'^\s*%(?:define|global)\s+(\w+)\s*(.*)$')
     remaining = iter(lines)
     for line in remaining:
-        declared = _RE_MACROFUNC.match(line)
-        if declared:
+        if declared := _RE_MACROFUNC.match(line):
             macrofuncs += [declared.group(1)]
             continue
-        define = re_spec_define.match(line)
-        if define:
+        if define := re_spec_define.match(line):
             body = define.group(2)
             # a definition body continues while its lines end in a backslash
             while body.endswith('\\') and (following := next(remaining, None)) is not None:

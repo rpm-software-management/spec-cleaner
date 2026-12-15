@@ -107,8 +107,7 @@ def _command_kind(word: str) -> Literal['sed', 'grep'] | None:
     One layer of surrounding matching quotes is not part of the name
     ("grep").
     """
-    name = _word_kind(word, _COMMAND_NAMES)
-    if name is None:
+    if (name := _word_kind(word, _COMMAND_NAMES)) is None:
         return None
     return 'sed' if name == 'sed' else 'grep'
 
@@ -491,8 +490,7 @@ def sed_regex_spans(script: str) -> list[tuple[int, int]] | None:
             while index < size and script[index] in ' \t':
                 index += 1
             if index < size and script[index] == '/':
-                end = _scan_delimited(script, index + 1, '/', brackets=True)
-                if end is None:
+                if (end := _scan_delimited(script, index + 1, '/', brackets=True)) is None:
                     return None
                 spans.append((index, end))
                 index = end
@@ -500,8 +498,7 @@ def sed_regex_spans(script: str) -> list[tuple[int, int]] | None:
                 if index + 2 >= size:
                     return None
                 delim = script[index + 2]
-                end = _scan_delimited(script, index + 3, delim, brackets=True)
-                if end is None:
+                if (end := _scan_delimited(script, index + 3, delim, brackets=True)) is None:
                     return None
                 spans.append((index, end))
                 index = end
@@ -557,12 +554,10 @@ def sed_regex_spans(script: str) -> list[tuple[int, int]] | None:
             delim = script[index + 1]
             if delim == '\\':
                 return None
-            regex_end = _scan_delimited(script, index + 2, delim, brackets=True)
-            if regex_end is None:
+            if (regex_end := _scan_delimited(script, index + 2, delim, brackets=True)) is None:
                 return None
             spans.append((index, regex_end))
-            replacement_end = _scan_delimited(script, regex_end, delim)
-            if replacement_end is None:
+            if (replacement_end := _scan_delimited(script, regex_end, delim)) is None:
                 # unterminated replacement: stop here, the rest stays exposed
                 break
             index = replacement_end
@@ -582,11 +577,9 @@ def sed_regex_spans(script: str) -> list[tuple[int, int]] | None:
             delim = script[index + 1]
             if delim == '\\':
                 return None
-            first_end = _scan_delimited(script, index + 2, delim)
-            if first_end is None:
+            if (first_end := _scan_delimited(script, index + 2, delim)) is None:
                 return None
-            second_end = _scan_delimited(script, first_end, delim)
-            if second_end is None:
+            if (second_end := _scan_delimited(script, first_end, delim)) is None:
                 return None
             spans.append((index, second_end))
             index = second_end
@@ -808,8 +801,7 @@ def _add_script_spans(
     else:
         content = value
         base = start
-    regex_spans = sed_regex_spans(content)
-    if regex_spans is None:
+    if (regex_spans := sed_regex_spans(content)) is None:
         spans.append((start, end))
         return
     for span_start, span_end in regex_spans:
@@ -1056,25 +1048,23 @@ def _walk_sed_grep_args(
                         state.pending_fragment = False
                     # else: an empty attached value (--regexp= with
                     # nothing after it) shields nothing
-                else:
-                    value_index = _value_token_index(tokens, i)
-                    if value_index is not None:
-                        value = tokens[value_index]
-                        _add_script_spans(line, value.start, value.end, kind, spans)
-                        if _token_continues(line, value) and not _attached_value_is_complete(
-                            line[value.start : value.end]
-                        ):
-                            # the separate value is incomplete and
-                            # continues: the rest of the pattern is
-                            # the next line's first token
-                            state.pending_pattern = True
-                            state.pending_quote = _pending_quote(line[value.start : value.end])
-                            state.pending_fragment = True
-                        i = value_index
-                    else:
+                elif (value_index := _value_token_index(tokens, i)) is not None:
+                    value = tokens[value_index]
+                    _add_script_spans(line, value.start, value.end, kind, spans)
+                    if _token_continues(line, value) and not _attached_value_is_complete(
+                        line[value.start : value.end]
+                    ):
+                        # the separate value is incomplete and
+                        # continues: the rest of the pattern is
+                        # the next line's first token
                         state.pending_pattern = True
-                        state.pending_quote = None
-                        state.pending_fragment = False
+                        state.pending_quote = _pending_quote(line[value.start : value.end])
+                        state.pending_fragment = True
+                    i = value_index
+                else:
+                    state.pending_pattern = True
+                    state.pending_quote = None
+                    state.pending_fragment = False
                 state.saw_script_option = True
                 i += 1
                 continue
@@ -1099,26 +1089,24 @@ def _walk_sed_grep_args(
                         state.pending_value = True
                         state.pending_quote = _pending_quote(line[value_start:end])
                         state.pending_fragment = value_start < end
-                else:
-                    value_index = _value_token_index(tokens, i)
-                    if value_index is not None:
-                        value = tokens[value_index]
-                        if (
-                            opt != 'file'
-                            and _token_continues(line, value)
-                            and not _attached_value_is_complete(line[value.start : value.end])
-                        ):
-                            # the separate value is incomplete and
-                            # continues: the rest of the value is the
-                            # next line's first token
-                            state.pending_value = True
-                            state.pending_quote = _pending_quote(line[value.start : value.end])
-                            state.pending_fragment = True
-                        i = value_index
-                    elif opt != 'file':
+                elif (value_index := _value_token_index(tokens, i)) is not None:
+                    value = tokens[value_index]
+                    if (
+                        opt != 'file'
+                        and _token_continues(line, value)
+                        and not _attached_value_is_complete(line[value.start : value.end])
+                    ):
+                        # the separate value is incomplete and
+                        # continues: the rest of the value is the
+                        # next line's first token
                         state.pending_value = True
-                        state.pending_quote = None
-                        state.pending_fragment = False
+                        state.pending_quote = _pending_quote(line[value.start : value.end])
+                        state.pending_fragment = True
+                    i = value_index
+                elif opt != 'file':
+                    state.pending_value = True
+                    state.pending_quote = None
+                    state.pending_fragment = False
                 i += 1
                 continue
             # any other long option is a flag: it takes no separate
@@ -1143,37 +1131,30 @@ def _walk_sed_grep_args(
                                 state.pending_pattern = True
                                 state.pending_quote = _pending_quote(line[start + j + 1 : end])
                                 state.pending_fragment = True
-                        else:
-                            value_index = _value_token_index(tokens, i)
-                            if value_index is not None:
-                                value = tokens[value_index]
-                                _add_script_spans(line, value.start, value.end, kind, spans)
-                                if _token_continues(
-                                    line, value
-                                ) and not _attached_value_is_complete(
-                                    line[value.start : value.end]
-                                ):
-                                    # the separate pattern value is
-                                    # incomplete and continues: the
-                                    # rest is the next line's first
-                                    # token
-                                    state.pending_pattern = True
-                                    state.pending_quote = _pending_quote(
-                                        line[value.start : value.end]
-                                    )
-                                    state.pending_fragment = True
-                                consumed_next = True
-                            else:
+                        elif (value_index := _value_token_index(tokens, i)) is not None:
+                            value = tokens[value_index]
+                            _add_script_spans(line, value.start, value.end, kind, spans)
+                            if _token_continues(line, value) and not _attached_value_is_complete(
+                                line[value.start : value.end]
+                            ):
+                                # the separate pattern value is
+                                # incomplete and continues: the
+                                # rest is the next line's first
+                                # token
                                 state.pending_pattern = True
-                                state.pending_quote = None
-                                state.pending_fragment = False
+                                state.pending_quote = _pending_quote(line[value.start : value.end])
+                                state.pending_fragment = True
+                            consumed_next = True
+                        else:
+                            state.pending_pattern = True
+                            state.pending_quote = None
+                            state.pending_fragment = False
                         state.saw_script_option = True
                     else:
                         if char == 'f':
                             state.saw_script_option = True
                         if j + 1 >= len(text):
-                            value_index = _value_token_index(tokens, i)
-                            if value_index is not None:
+                            if (value_index := _value_token_index(tokens, i)) is not None:
                                 value = tokens[value_index]
                                 if (
                                     char != 'f'
@@ -1421,8 +1402,7 @@ def _scan_getopt_args(
             )
         if word == '--':
             if saw_string:
-                value_index = _value_token_index(tokens, i)
-                if value_index is None:
+                if (value_index := _value_token_index(tokens, i)) is None:
                     return i + 1, True, None
                 value = tokens[value_index]
                 _scan_command_string(text, value.start, value.end, spans, env_split=spec.is_env)
@@ -1458,8 +1438,7 @@ def _scan_getopt_args(
                     if _is_empty_command_string(text, value_start, end):
                         return i + 1, True, None
                     return i + 1, False, None
-                value_index = _value_token_index(tokens, i)
-                if value_index is None:
+                if (value_index := _value_token_index(tokens, i)) is None:
                     if attached:
                         # an attached continuation: the string is
                         # the next line's first token
@@ -1502,8 +1481,7 @@ def _scan_getopt_args(
                         )
                     i += 1
                     continue
-                value_index = _value_token_index(tokens, i)
-                if value_index is None:
+                if (value_index := _value_token_index(tokens, i)) is None:
                     if attached:
                         # an attached continuation: the value is
                         # the next line's first token
@@ -1561,8 +1539,7 @@ def _scan_getopt_args(
                     # script file, or the command string if -c
                     # was seen)
                     if saw_string:
-                        value_index = _value_token_index(tokens, i)
-                        if value_index is None:
+                        if (value_index := _value_token_index(tokens, i)) is None:
                             return i + 1, True, None
                         value = tokens[value_index]
                         _scan_command_string(
@@ -1580,8 +1557,7 @@ def _scan_getopt_args(
                         if _is_empty_command_string(text, start + j + 1, end):
                             return i + 1, True, None
                         return i + 1, False, None
-                    value_index = _value_token_index(tokens, i)
-                    if value_index is None:
+                    if (value_index := _value_token_index(tokens, i)) is None:
                         if token.continues:
                             # an attached continuation: the string is
                             # the next line's first token
@@ -1617,8 +1593,7 @@ def _scan_getopt_args(
                                 _GetoptPending(spec, saw_string, False, True),
                             )
                         break
-                    value_index = _value_token_index(tokens, i)
-                    if value_index is None:
+                    if (value_index := _value_token_index(tokens, i)) is None:
                         if token.continues:
                             # an attached continuation: the value is
                             # the next line's first token
@@ -1787,8 +1762,7 @@ def _scan_segments(
                 return None, expect_command, pending
             seen_find = False
             continue
-        kind = _command_kind(word)
-        if kind is None:
+        if (kind := _command_kind(word)) is None:
             seen_find = _is_find_command(word)
             expect_command = False
             index += 1
@@ -1837,8 +1811,7 @@ def shield_sed_grep_patterns(
     still open, a pending option value, or how the line ended.
     """
     spans: list[tuple[int, int]] = []
-    tokens = _lex(line, _SHELL_DIALECT)
-    if not tokens:
+    if not (tokens := _lex(line, _SHELL_DIALECT)):
         # a blank line ends the command: the carried state is dropped
         return line, None
     walk: _SedGrepWalkState | None = None
