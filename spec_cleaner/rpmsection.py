@@ -722,7 +722,10 @@ class Section:
         # '%{cargo_build} --locked'). Uses that were unbraced in the
         # input are not shielded, so the space form of an invocation
         # keeps its form.
-        if self.reg.re_braced_argument_macro is not None and '%{' in head:
+        if (
+            self.reg.argument_macros.present_in(head)
+            and self.reg.re_braced_argument_macro is not None
+        ):
             head = self.reg.re_braced_argument_macro.sub(shield, head)
 
         # so, for now, put braces around everything, what looks like macro,
