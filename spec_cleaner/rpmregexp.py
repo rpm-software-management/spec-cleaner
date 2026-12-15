@@ -1,7 +1,7 @@
 # vim: set ts=4 sw=4 et: coding=UTF-8
 
 import re
-from functools import lru_cache
+from functools import cached_property, lru_cache
 
 SECTION_NAMES = frozenset(
     (
@@ -72,20 +72,39 @@ def braced_argument_macro_patterns(
         The keep-braces pattern and the unbrace-before-parse pattern,
         or (None, None) when there are no names.
     """
-    return _braced_argument_macro_patterns(tuple(names))
+    return get_argument_macros(tuple(names)).patterns
 
 
 @lru_cache(maxsize=8)
-def _braced_argument_macro_patterns(
-    names: tuple[str, ...],
-) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+def get_argument_macros(names: tuple[str, ...]) -> 'ArgumentMacros':
     """Reuse the vendored patterns without retaining every spec's local definitions."""
-    if not names:
-        return None, None
-    joined = '|'.join(re.escape(name) for name in names)
-    keep = re.compile(r'(?<!%)%{(' + joined + r')}(?=\w|\s+\S|["\'])')
-    unbrace = re.compile(r'%{(' + joined + r')}(?!\w)(?!\s+\S)')
-    return keep, unbrace
+    return ArgumentMacros(names)
+
+
+class ArgumentMacros:
+    """Avoid compiling the large alternations for specs without braced argument macros."""
+
+    def __init__(self, names: tuple[str, ...]) -> None:
+        """Snapshot the names before deferring compilation."""
+        self._names = names
+        self._lookup = frozenset(names)
+        self._simple = all('{' not in name and '}' not in name for name in names)
+
+    def present_in(self, line: str) -> bool:
+        """Check candidate names only; the patterns decide which contexts match."""
+        return '%{' in line and (
+            not self._simple or not self._lookup.isdisjoint(re.findall(r'%{([^{}]*)}', line))
+        )
+
+    @cached_property
+    def patterns(self) -> tuple[re.Pattern[str] | None, re.Pattern[str] | None]:
+        """Compile both contexts together on first use."""
+        if not self._names:
+            return None, None
+        joined = '|'.join(re.escape(name) for name in self._names)
+        keep = re.compile(r'(?<!%)%{(' + joined + r')}(?=\w|\s+\S|["\'])')
+        unbrace = re.compile(r'%{(' + joined + r')}(?!\w)(?!\s+\S)')
+        return keep, unbrace
 
 
 class Regexp:
@@ -622,5 +641,9 @@ class Regexp:
         # the macro name instead, so those uses keep their braces too;
         # a use glued to a delimiter or closing a line takes no
         # arguments in either spelling and is not matched here
-        self.re_braced_argument_macro: re.Pattern[str] | None
-        self.re_braced_argument_macro, _ = braced_argument_macro_patterns(argument_macros or [])
+        self.argument_macros = get_argument_macros(tuple(argument_macros or ()))
+
+    @cached_property
+    def re_braced_argument_macro(self) -> re.Pattern[str] | None:
+        """Compile only when a braced use needs checking."""
+        return self.argument_macros.patterns[0]

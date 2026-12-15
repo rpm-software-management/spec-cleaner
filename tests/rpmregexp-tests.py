@@ -116,6 +116,16 @@ class TestRegexp:
         assert unbrace.findall('%{local_one}-%{local_two}') == ['local_one']
         assert other_unbrace.findall('%{local_one}-%{local_two}') == ['local_two']
 
+    def test_braced_argument_candidates(self) -> None:
+        """Nested and escaped uses still reach the context-specific patterns."""
+        names = ['local']
+        macros = Regexp([], names).argument_macros
+        names.clear()
+        assert macros.present_in('%{?enabled:%{local} = 1}')
+        assert macros.present_in('%%{local}')
+        assert not macros.present_in('%{local_other} %{LOCAL}')
+        assert Regexp([], ['a{b}']).argument_macros.present_in('%{a{b}}')
+
     def test_macro_token_agrees_with_curlifier(self) -> None:
         """Test that the parser and the curlifier agree on what a bare macro is."""
         from spec_cleaner.rpmregexp import re_macro_token

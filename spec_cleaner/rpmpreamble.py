@@ -4,6 +4,7 @@ import logging
 import os.path
 import re
 from collections.abc import Callable
+from functools import cached_property
 from http.client import HTTPException, HTTPResponse
 from typing import IO, Any, cast
 from urllib import parse
@@ -22,7 +23,7 @@ from .rpmhelpers import (
     trailing_comment_start,
 )
 from .rpmpreambleelements import MacroLine, RpmPreambleElements, Unit
-from .rpmregexp import braced_argument_macro_patterns
+from .rpmregexp import get_argument_macros
 from .rpmrequirestoken import RpmRequiresToken
 from .rpmsection import Section
 
@@ -113,8 +114,7 @@ class RpmPreamble(Section):
         # the value or are glued to a delimiter are restored to the
         # unbraced form here
         self.macros_with_arg: list[str] = options['macros_with_arg']
-        self.re_macro_with_arg_braced: re.Pattern[str] | None
-        _, self.re_macro_with_arg_braced = braced_argument_macro_patterns(self.macros_with_arg)
+        self._argument_macros = get_argument_macros(tuple(self.macros_with_arg))
         # are we supposed to keep empty lines intact?
         self.keep_space: bool = options['keep_space']
         # do we want to remove groups from the specfile?
@@ -236,6 +236,11 @@ class RpmPreamble(Section):
             self._handle_buildarch,
             self._handle_head_macros,
         ]
+
+    @cached_property
+    def re_macro_with_arg_braced(self) -> re.Pattern[str] | None:
+        """Compile only for dependencies containing braced macros."""
+        return self._argument_macros.patterns[1]
 
     def start_subparagraph(self) -> None:
         """Backup the paragraph and start a new one."""
@@ -624,7 +629,7 @@ class RpmPreamble(Section):
         ) and (self.minimal or '[' in value):
             return [value]
         dependencies, trailing_comment = self._split_trailing_comment(value)
-        if self.re_macro_with_arg_braced:
+        if self._argument_macros.present_in(dependencies) and self.re_macro_with_arg_braced:
             dependencies = self.re_macro_with_arg_braced.sub(r'%\1', dependencies)
         try:
             tokens = DependencyParser(dependencies, self.macros_with_arg).flat_out()
