@@ -723,7 +723,7 @@ class Section:
         # input are not shielded, so the space form of an invocation
         # keeps its form.
         if (
-            self.reg.argument_macros.present_in(head)
+            self.reg.argument_macros.present_in(head, keep_braces=True)
             and self.reg.re_braced_argument_macro is not None
         ):
             head = self.reg.re_braced_argument_macro.sub(shield, head)

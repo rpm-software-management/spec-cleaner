@@ -126,6 +126,15 @@ class TestRegexp:
         assert not macros.present_in('%{local_other} %{LOCAL}')
         assert Regexp([], ['a{b}']).argument_macros.present_in('%{a{b}}')
 
+    def test_argument_shield_candidates(self) -> None:
+        """A path component needs no shield but can still be unbraced in a dependency."""
+        macros = Regexp([], ['local']).argument_macros
+        assert macros.present_in('%{local}/file')
+        assert not macros.present_in('%{local}/file', keep_braces=True)
+        assert not macros.present_in('%%{local} = 1', keep_braces=True)
+        assert macros.present_in('%{local}/%{local} = 1', keep_braces=True)
+        assert macros.present_in('%{?enabled:%{local}foo}', keep_braces=True)
+
     def test_macro_token_agrees_with_curlifier(self) -> None:
         """Test that the parser and the curlifier agree on what a bare macro is."""
         from spec_cleaner.rpmregexp import re_macro_token
