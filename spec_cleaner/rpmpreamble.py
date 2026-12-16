@@ -6,6 +6,8 @@ import re
 from collections.abc import Callable
 from functools import cached_property
 from http.client import HTTPException, HTTPResponse
+from pathlib import PurePosixPath
+from string import hexdigits
 from typing import IO, Any, cast
 from urllib import parse
 from urllib.error import HTTPError
@@ -337,21 +339,34 @@ class RpmPreamble(Section):
         if not parsed.scheme:
             return url
 
+        # urlparse strips tabs/newlines, so a macro carrying one would
+        # come back mangled from the parsed components: a value the
+        # parser cannot read losslessly is left alone, like any other
+        # url this function cannot canonicalise
+        if '\t' in url or '\r' in url or '\n' in url:
+            return url
+
         # not pypi location; compare the hostname, not the netloc, so a
         # port or userinfo on the host does not hide a PyPI URL
         if parsed.hostname not in self.PYPI_SOURCE_HOSTS:
             return url
 
-        # hashed download url, its first directory is not a package type:
-        # the first two hex digits of the file hash, so leave any such
-        # path alone whatever the hash length or layout
-        if self.reg.re_pypi_hashed.match(parsed.path):
+        # the /packages path shape off PurePosixPath parts: the first
+        # directory after /packages is the package type, unless it is
+        # the first two hex digits of the file hash of a hashed
+        # download url, which is left alone whatever the hash length
+        # or layout
+        parts = PurePosixPath(parsed.path).parts
+        is_packages_path = len(parts) >= 3 and parts[0] in ('/', '//') and parts[1] == 'packages'
+        if (
+            is_packages_path
+            and len(parts) >= 4
+            and len(parts[2]) == 2
+            and all(char in hexdigits for char in parts[2])
+        ):
             return url
 
-        if match := self.reg.re_pypi_type.match(parsed.path):
-            pkg_type = match.group('type')
-        else:
-            pkg_type = 'source'
+        pkg_type = parts[2] if is_packages_path else 'source'
 
         filename = os.path.basename(parsed.path)
         if match := self.reg.re_pypi_modname.match(filename):
@@ -370,16 +385,27 @@ class RpmPreamble(Section):
             else:
                 # don't know what to do
                 return url
-        return parse.urlunparse(
-            (
-                'https',
-                'files.pythonhosted.org',
-                f'/packages/{pkg_type}/{modname[0]}/{modname}/{filename}',
-                parsed.params,
-                parsed.query,
-                parsed.fragment,
-            )
-        )
+        path = f'/packages/{pkg_type}/{modname[0]}/{modname}/{filename}'
+        # a bare trailing ';' is not a param, so urlparse drops it for
+        # the schemes whose params it splits -- but it identifies a
+        # different resource, so restore it on the canonical path; for
+        # other schemes the delimiter stays in the parsed path (and so
+        # in the filename), and a ';params' value survives through
+        # parsed.params, so neither needs restoring
+        if (
+            not parsed.params
+            and not parsed.path.endswith(';')
+            and url.split('?', 1)[0].split('#', 1)[0].endswith(';')
+        ):
+            path += ';'
+        # likewise a bare '?' or '#' with an empty query or fragment
+        # parses to the same empty component as no delimiter at all,
+        # and urlunparse only re-adds delimiters for non-empty
+        # components, so restore them from the original text
+        query = f'?{parsed.query}' if parsed.query or '?' in url.split('#', 1)[0] else ''
+        fragment = f'#{parsed.fragment}' if parsed.fragment or '#' in url else ''
+        base = parse.urlunparse(('https', 'files.pythonhosted.org', path, parsed.params, '', ''))
+        return f'{base}{query}{fragment}'
 
     def _place_define_condition(self, sub_has_bconds: bool, sub_has_defines: bool) -> None:
         """
@@ -738,13 +764,25 @@ class RpmPreamble(Section):
     ) -> str:
         retval: str | None = None
         secure_url: str | None = None
-        if parse.urlparse(orig_url).scheme == '' and force_https:
-            secure_url = 'https://' + orig_url
-        elif orig_url.startswith('http://'):
-            secure_url = orig_url.replace('http', 'https', 1)
-        elif orig_url.startswith('ftp://'):
-            # Try to convert it to https, some sites support this
-            secure_url = orig_url.replace('ftp', 'https', 1)
+        parsed = parse.urlparse(orig_url)
+        if not parsed.scheme and force_https:
+            # a schemeless value names an authority, not a path, so the
+            # https url keeps its '//'; a value that already starts with
+            # '//' carries that separator itself. The value is kept byte
+            # for byte: parsing it again would strip a literal tab or
+            # newline inside an unexpanded macro and drop a bare
+            # trailing ';', and a bracketed host needs no parse at all
+            secure_url = 'https://' + orig_url.removeprefix('//')
+        elif parsed.scheme in ('http', 'ftp') and orig_url.startswith(parsed.scheme + '://'):
+            # the raw prefix keeps the old case-sensitive behaviour:
+            # 'HTTP://...' stays untouched, as does a scheme without '//'.
+            # Only the scheme itself is replaced: the parsed scheme
+            # decides the upgrade, but the original text after it is
+            # kept byte for byte -- urlunparse would strip a literal tab
+            # inside an unexpanded macro and drop a bare trailing ';',
+            # and a 200 for the stripped path proves nothing about the
+            # original one
+            secure_url = 'https' + orig_url[len(parsed.scheme) :]
         if skip_availabilty_check:
             return secure_url if secure_url else orig_url
 
