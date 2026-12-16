@@ -4,6 +4,8 @@ import shutil
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
+from unittest import mock
+from urllib.request import Request
 
 import pytest
 
@@ -1360,6 +1362,258 @@ class TestRpmPreamble:
             'Source0:        %{name}-%{version}.tar.gz',
         ]
         assert self._flatten(minimal_preamble, lines) == lines
+
+    @pytest.mark.parametrize(
+        ('url', 'force_https', 'expected'),
+        [
+            # canonical upgrades, pinned by the acceptance fixtures
+            ('http://example.com/foo.tar.gz', True, 'https://example.com/foo.tar.gz'),
+            ('http://example.com/foo.tar.gz', False, 'https://example.com/foo.tar.gz'),
+            ('https://example.com/foo.tar.gz', True, 'https://example.com/foo.tar.gz'),
+            ('https://example.org', True, 'https://example.org'),
+            (
+                'http://pypi.python.org/packages/source/s/src/src-1.0.tar.bz2',
+                False,
+                'https://pypi.python.org/packages/source/s/src/src-1.0.tar.bz2',
+            ),
+            ('ftp://example.com/foo.tar.gz', True, 'https://example.com/foo.tar.gz'),
+            # schemeless values name an authority: the https url keeps '//'
+            ('example.com/foo.tar.gz', True, 'https://example.com/foo.tar.gz'),
+            ('example.com', True, 'https://example.com'),
+            ('foo.tar.gz', True, 'https://foo.tar.gz'),
+            ('%{name}-%{version}.tar.gz', True, 'https://%{name}-%{version}.tar.gz'),
+            ('/abs/path/foo.tar.gz', True, 'https:///abs/path/foo.tar.gz'),
+            ('', True, 'https://'),
+            # the old prefix test was case-sensitive and wanted '//'
+            ('HTTP://example.com/foo.tar.gz', True, 'HTTP://example.com/foo.tar.gz'),
+            ('http:example.com/foo', True, 'http:example.com/foo'),
+            ('http:/one-slash', True, 'http:/one-slash'),
+            ('httpx://example.com/foo', True, 'httpx://example.com/foo'),
+            # userinfo, port, query and fragment survive the scheme swap
+            (
+                'http://user:pass@example.com:8080/p?q=1#f',
+                True,
+                'https://user:pass@example.com:8080/p?q=1#f',
+            ),
+            # the text after the scheme is kept byte for byte: a trailing
+            # ';' or an empty '?'/'#' can identify a different resource,
+            # so the upgrade replaces the scheme and nothing else
+            ('http://example.com?', True, 'https://example.com?'),
+            ('http://example.com#', True, 'https://example.com#'),
+            ('http://example.com/foo;', True, 'https://example.com/foo;'),
+            # a literal tab inside an unexpanded macro survives the swap
+            (
+                'http://example.org/%{lua:print(1\tand 2)}/a',
+                True,
+                'https://example.org/%{lua:print(1\tand 2)}/a',
+            ),
+            # a bracketed host the parser rejects keeps the old concat
+            ('[::1', True, 'https://[::1'),
+            # a schemeless value keeps its text too, tab included, and a
+            # leading '//' is the separator, not a third slash
+            ('//example.com/foo', True, 'https://example.com/foo'),
+            (
+                'example.org/%{lua:print(1\tand 2)}/a',
+                True,
+                'https://example.org/%{lua:print(1\tand 2)}/a',
+            ),
+        ],
+    )
+    def test_make_secure_url_scheme(
+        self, preamble: RpmPreamble, url: str, force_https: bool, expected: str
+    ) -> None:
+        """Test the https upgrade is a parser-driven scheme swap."""
+        assert (
+            preamble._make_secure_url(url, skip_availabilty_check=True, force_https=force_https)
+            == expected
+        )
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            'http://example.org/%{lua:print(1\tand 2)}/a',
+            'http://example.org/file.tar.gz;',
+        ],
+    )
+    def test_make_secure_url_probe_preserves_original_text(
+        self, preamble: RpmPreamble, monkeypatch: pytest.MonkeyPatch, url: str
+    ) -> None:
+        """Test the https probe requests the original text, tab and ';' included."""
+        requested: list[str] = []
+        response = mock.Mock()
+        response.getcode.return_value = 200
+
+        def fake_urlopen(request: Request, timeout: int = 5) -> mock.Mock:
+            requested.append(request.full_url)
+            return response
+
+        monkeypatch.setattr('spec_cleaner.rpmpreamble.urlopen', fake_urlopen)
+        expected = 'https' + url[len('http') :]
+        assert preamble._make_secure_url(url) == expected
+        assert requested == [expected]
+
+    @pytest.mark.parametrize(
+        ('url', 'expected'),
+        [
+            # canonical pypi urls, pinned by the acceptance fixtures
+            (
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz',
+            ),
+            (
+                'http://pypi.python.org/packages/source/s/src/src-1.0.tar.bz2',
+                'https://files.pythonhosted.org/packages/source/s/src/src-1.0.tar.bz2',
+            ),
+            (
+                'https://pypi.io/packages/source/f/foo/foo-1.0.tar.gz?download=1',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz?download=1',
+            ),
+            (
+                'https://pypi.io/packages/source/F/Foo/%{modname}-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/F/Foo/%{modname}-1.0.tar.gz',
+            ),
+            # hashed download urls stay alone
+            (
+                'https://files.pythonhosted.org/packages/b5/1a/b51a2bf7780ad2d390a8d301ad0b550f1581eadbd9a20f896afe06353c2a2913/inspektor-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/b5/1a/b51a2bf7780ad2d390a8d301ad0b550f1581eadbd9a20f896afe06353c2a2913/inspektor-1.0.tar.gz',
+            ),
+            (
+                'https://files.pythonhosted.org/packages/B5/1A/B51A2BF7780AD2D390A8D301AD0B550F1581EADBD9A20F896AFE06353C2A2913/inspektor-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/B5/1A/B51A2BF7780AD2D390A8D301AD0B550F1581EADBD9A20F896AFE06353C2A2913/inspektor-1.0.tar.gz',
+            ),
+            # a dotted type such as py2.py3 is one segment
+            (
+                'https://files.pythonhosted.org/packages/py2.py3/i/ipyleaflet/ipyleaflet-1.0-py2.py3-none-any.whl',
+                'https://files.pythonhosted.org/packages/py2.py3/i/ipyleaflet/ipyleaflet-1.0-py2.py3-none-any.whl',
+            ),
+            # no /packages/ at all defaults to the source type
+            (
+                'https://files.pythonhosted.org/foo-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz',
+            ),
+            # a port or userinfo on the host does not hide a PyPI url
+            (
+                'https://files.pythonhosted.org:443/packages/source/f/foo/foo-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz',
+            ),
+            (
+                'https://user@pypi.io/packages/source/f/foo/foo-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz',
+            ),
+            # not a url, or not a pypi host: untouched
+            ('not-a-url', 'not-a-url'),
+            (
+                'https://example.org/packages/source/f/foo/foo-1.0.tar.gz',
+                'https://example.org/packages/source/f/foo/foo-1.0.tar.gz',
+            ),
+            # no modname, no canonical url
+            (
+                'https://files.pythonhosted.org/packages/source/f/foo/foo.tar.gz',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo.tar.gz',
+            ),
+            # a type with a dash is one segment, not truncated at the dash
+            (
+                'https://pypi.io/packages/sour-ce/f/foo/foo-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/sour-ce/f/foo/foo-1.0.tar.gz',
+            ),
+            # a bare trailing ';' identifies a different resource: it stays
+            # on the canonical path, before a query as well as at the end
+            (
+                'https://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;',
+            ),
+            (
+                'https://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;?download=1',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;?download=1',
+            ),
+            # for schemes whose params urlparse does not split, the
+            # delimiter stays in the path: it is kept exactly once,
+            # never doubled, whatever follows it
+            (
+                'ftps://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;',
+            ),
+            (
+                'git://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;',
+            ),
+            (
+                'ftps://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;;',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;;',
+            ),
+            (
+                'ftps://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;params;',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;params;',
+            ),
+            (
+                'ftps://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;?download=1',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;?download=1',
+            ),
+            (
+                'ftps://pypi.io/packages/source/f/foo/foo-%{version}.tar.gz;',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-%{version}.tar.gz;',
+            ),
+            # a bare '?' or '#' with an empty query or fragment is a
+            # delimiter too: it stays, in either scheme class
+            (
+                'https://pypi.io/packages/source/f/foo/foo-1.0.tar.gz?',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz?',
+            ),
+            (
+                'https://pypi.io/packages/source/f/foo/foo-1.0.tar.gz#',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz#',
+            ),
+            (
+                'https://pypi.io/packages/source/f/foo/foo-1.0.tar.gz?#frag',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz?#frag',
+            ),
+            (
+                'https://pypi.io/packages/source/f/foo/foo-1.0.tar.gz?q#',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz?q#',
+            ),
+            (
+                'ftps://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;?',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;?',
+            ),
+            (
+                'ftps://pypi.io/packages/source/f/foo/foo-1.0.tar.gz;#',
+                'https://files.pythonhosted.org/packages/source/f/foo/foo-1.0.tar.gz;#',
+            ),
+            # a tab the parser would strip leaves the url alone: the
+            # canonical rebuild is built from parsed parts
+            (
+                'https://pypi.io/packages/sour%{lua:print(1\tand 2)}ce/f/foo/foo-1.0.tar.gz',
+                'https://pypi.io/packages/sour%{lua:print(1\tand 2)}ce/f/foo/foo-1.0.tar.gz',
+            ),
+            # empty and dot segments collapse to the next real segment
+            (
+                'https://pypi.io/packages//f/foo/foo-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/f/f/foo/foo-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/./f/foo/foo-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/f/f/foo/foo-1.0.tar.gz',
+            ),
+        ],
+    )
+    def test_fix_pypi_source(self, preamble: RpmPreamble, url: str, expected: str) -> None:
+        """Test the PyPI source canonicalisation reads the /packages path."""
+        preamble.modname = 'Foo'
+        assert preamble._fix_pypi_source(url) == expected
+
+    def test_macro_in_patch_source_filename_dot_slash_url_macro(
+        self, preamble: RpmPreamble
+    ) -> None:
+        """Test a './%{url}/...' value still flags: it is a relative path, not a URL."""
+        lines = [
+            'Source0:        ./%{url}/archive/%{version}.tar.gz',
+            'Source1:        %{url}/archive/%{version}.tar.gz',
+        ]
+        assert self._flatten(preamble, lines) == [
+            self.SOURCE_FIXME,
+            'Source0:        ./%{url}/archive/%{version}.tar.gz',
+            'Source1:        %{url}/archive/%{version}.tar.gz',
+        ]
 
 
 class TestRpmPreambleOrder:
