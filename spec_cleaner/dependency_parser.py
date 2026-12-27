@@ -33,9 +33,7 @@ re_version_operator = re.compile('(>=|<=|=>|=<|>|<|=)')
 # keeps such a spec in one piece instead of inventing a second Requires line
 re_conditional_version = re.compile(r'%\{[!?]*\w+:\s*[<>=]')
 
-logger = logging.getLogger('DepParser')
-# Switch to logging.DEBUG if needed
-logger.setLevel(logging.ERROR)
+logger = logging.getLogger(__name__)
 
 
 def find_end_of_bracketed_macro(

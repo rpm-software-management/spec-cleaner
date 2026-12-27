@@ -29,9 +29,7 @@ from .rpmregexp import get_argument_macros
 from .rpmrequirestoken import RpmRequiresToken
 from .rpmsection import Section
 
-logger = logging.getLogger('RpmPreamble')
-# Switch to logging.DEBUG if needed. FIXME: Add debug flag to the command line options
-logger.setLevel(logging.ERROR)
+logger = logging.getLogger(__name__)
 
 
 class RpmPreamble(Section):
