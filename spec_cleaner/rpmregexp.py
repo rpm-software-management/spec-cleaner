@@ -322,7 +322,21 @@ class Regexp:
     re_otherproviders = re.compile(r'^otherproviders\(\s*(\S+)\s*\)\s*$')
     # '%' is a plain name character and a brace must close, so a name splits only one way
     re_pypi_modname = re.compile(r'^(?P<pkgname>(?:[\w.\-+%]|\{\w+\})+)\-(%{?\w+}?|[\d\.]+)')
-    re_modname_define = re.compile(r'^%(?:define|global)\s+modname\s+(\S+)\s*$')
+    # a plain %define/%global of one macro to a single-token value; a
+    # parametric definition captures its parameter list so the caller can
+    # refuse it, and a multi-token value does not match at all
+    re_macro_define = re.compile(
+        r'^\s*%(define|global)\s+(\w+)(\([^)]*\))?(?:\s+(\S+))?\s*$', re.IGNORECASE
+    )
+    re_undefine = re.compile(r'^\s*%undefine\b\s*(\w+)?', re.IGNORECASE)
+    # the macro an %undefine anywhere in a line names, eg behind a
+    # one-line condition
+    re_macro_undefine = re.compile(r'%undefine\s+(\w+)', re.IGNORECASE)
+    # a simple macro use, %{name} or %name; anything else after a '%' (a
+    # conditional, a shell or lua body, the %% escape) is not this shape
+    re_simple_macro_use = re.compile(r'%\{(\w+)\}|%(\w+)')
+    # a resolved PyPI package name: one path segment of name characters
+    re_pypi_name = re.compile(r'^[\w.+\-]+$')
 
     # rpmdescription
     re_authors = re.compile(r'^\s*Author(s)?:\s*')

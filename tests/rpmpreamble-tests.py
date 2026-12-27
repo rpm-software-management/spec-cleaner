@@ -1472,6 +1472,78 @@ class TestRpmPreamble:
                 'https://pypi.io/packages/source/F/Foo/%{modname}-1.0.tar.gz',
                 'https://files.pythonhosted.org/packages/source/F/Foo/%{modname}-1.0.tar.gz',
             ),
+            # a filename macro that is not %modname resolves through the
+            # local definitions, whole, bare, embedded or chained, and
+            # %{name} through the Name tag (#571)
+            (
+                'https://pypi.io/packages/source/r/%{srcname}/%{srcname}-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/r/requests/%{srcname}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/r/%srcname/%srcname-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/r/requests/%srcname-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/p/pytest-%{plugin}/pytest-%{plugin}-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/p/pytest-xdist/pytest-%{plugin}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/p/pytest-%plugin/pytest-%plugin-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/p/pytest-xdist/pytest-%plugin-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/f/%{name}/%{name}-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/f/foo/%{name}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/p/%{chain}/%{chain}-1.0.tar.gz',
+                'https://files.pythonhosted.org/packages/source/p/pytest-xdist/%{chain}-1.0.tar.gz',
+            ),
+            # an unresolvable filename macro leaves the url alone: an
+            # unknown macro, a conditional expansion, a definition
+            # recorded as unresolvable, a shell body, a cycle, and a
+            # value that is not one path segment
+            (
+                'https://pypi.io/packages/source/u/%{unknown}/%{unknown}-1.0.tar.gz',
+                'https://pypi.io/packages/source/u/%{unknown}/%{unknown}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/p/pytest-%{?plugin}/pytest-%{?plugin}-1.0.tar.gz',
+                'https://pypi.io/packages/source/p/pytest-%{?plugin}/pytest-%{?plugin}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/c/%{conditional}/%{conditional}-1.0.tar.gz',
+                'https://pypi.io/packages/source/c/%{conditional}/%{conditional}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/s/%{shellname}/%{shellname}-1.0.tar.gz',
+                'https://pypi.io/packages/source/s/%{shellname}/%{shellname}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/c/%{cyclic}/%{cyclic}-1.0.tar.gz',
+                'https://pypi.io/packages/source/c/%{cyclic}/%{cyclic}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/s/%{slashy}/%{slashy}-1.0.tar.gz',
+                'https://pypi.io/packages/source/s/%{slashy}/%{slashy}-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/f/foo%%bar/foo%%bar-1.0.tar.gz',
+                'https://pypi.io/packages/source/f/foo%%bar/foo%%bar-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/source/b/%{big}/%{big}-1.0.tar.gz',
+                'https://pypi.io/packages/source/b/%{big}/%{big}-1.0.tar.gz',
+            ),
+            # a dot segment is not a package name or a package type
+            (
+                'https://pypi.io/packages/source/./..-1.0.tar.gz',
+                'https://pypi.io/packages/source/./..-1.0.tar.gz',
+            ),
+            (
+                'https://pypi.io/packages/../f/foo-1.0.tar.gz',
+                'https://pypi.io/packages/../f/foo-1.0.tar.gz',
+            ),
             # hashed download urls stay alone
             (
                 'https://files.pythonhosted.org/packages/b5/1a/b51a2bf7780ad2d390a8d301ad0b550f1581eadbd9a20f896afe06353c2a2913/inspektor-1.0.tar.gz',
@@ -1598,8 +1670,79 @@ class TestRpmPreamble:
     )
     def test_fix_pypi_source(self, preamble: RpmPreamble, url: str, expected: str) -> None:
         """Test the PyPI source canonicalisation reads the /packages path."""
-        preamble.modname = 'Foo'
+        preamble._macro_values = {
+            'modname': 'Foo',
+            'srcname': 'requests',
+            'plugin': 'xdist',
+            'name': 'foo',
+            'base': 'pytest',
+            'chain': '%{base}-%{plugin}',
+            'conditional': None,
+            'shellname': '%(echo foo)',
+            'cyclic': '%{cyclic}',
+            'slashy': 'foo/bar',
+            'big': 'x' * 201,
+        }
         assert preamble._fix_pypi_source(url) == expected
+
+    @pytest.mark.parametrize('tag', ['name', 'version', 'release', 'epoch'])
+    def test_define_of_tag_macro_not_recorded(self, preamble: RpmPreamble, tag: str) -> None:
+        """Test a %define of a tag macro does not replace the tag value."""
+        preamble._macro_values = {tag: 'from-tag'}
+        preamble._record_macro_definition(f'%define {tag} from-define')
+        assert preamble._macro_values == {tag: 'from-tag'}
+
+    @pytest.mark.parametrize(
+        ('lines', 'expected'),
+        [
+            # %global expands eagerly: a later redefinition of a macro
+            # it reads, directly or through a lazy %define, or a first
+            # definition after it, makes it unresolvable
+            (
+                ['%define base pytest', '%global chain %{base}-xdist', '%define base other'],
+                None,
+            ),
+            (
+                [
+                    '%define base pytest',
+                    '%define lazy %{base}',
+                    '%global chain %{lazy}-xdist',
+                    '%define base other',
+                ],
+                None,
+            ),
+            (['%global chain %{base}-xdist', '%define base pytest'], None),
+            # a lazy %define chain reads the final definition
+            (
+                ['%define base pytest', '%define chain %{base}-xdist', '%global base other'],
+                'other-xdist',
+            ),
+            # an untouched %global chain still resolves
+            (['%define base pytest', '%global chain %{base}-xdist'], 'pytest-xdist'),
+        ],
+    )
+    def test_global_chain_eager(
+        self, preamble: RpmPreamble, lines: list[str], expected: str | None
+    ) -> None:
+        """Test an eager %global does not resolve against later definitions."""
+        for line in lines:
+            preamble._record_macro_definition(line)
+        assert preamble._resolve_macro_value('%{chain}') == expected
+
+    def test_global_chain_tag_macro(self, preamble: RpmPreamble) -> None:
+        """Test a %global reading a tag macro resolves through the tag."""
+        preamble._record_macro_definition('%global chain %{name}-xdist')
+        preamble._record_tag_macro('name', 'python-foo')
+        assert preamble._resolve_macro_value('%{chain}') == 'python-foo-xdist'
+
+    @pytest.mark.parametrize(
+        'line', ['%{?with_x:%undefine srcname}', '%{!?with_x:%undefine srcname}']
+    )
+    def test_oneline_conditional_undefine_poisons(self, preamble: RpmPreamble, line: str) -> None:
+        """Test a one-line conditional %undefine makes the macro unresolvable."""
+        preamble._record_macro_definition('%define srcname plainname')
+        preamble._record_macro_definition(line)
+        assert preamble._resolve_macro_value('%{srcname}') is None
 
     def test_macro_in_patch_source_filename_dot_slash_url_macro(
         self, preamble: RpmPreamble
