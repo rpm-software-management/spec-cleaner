@@ -1,5 +1,6 @@
 #!/usr/bin/env python
 
+import logging
 import os
 import re
 import subprocess
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from spec_cleaner import main, process_args
+from spec_cleaner import dependency_parser, main, process_args, rpmpreamble
 from spec_cleaner.rpmexception import RpmWrongArgsError
 
 SPEC = """\
@@ -56,6 +57,47 @@ def test_clean_run_exits_zero(
     assert main() == 0
     assert capsys.readouterr().err == ''
     assert out.read_text().startswith('Name:           cli-test')
+
+
+def test_debug_flag_defaults_off_and_parses(
+    capsys: pytest.CaptureFixture[str], specfile: Path
+) -> None:
+    """Test that --debug is off by default and parses when given."""
+    assert process_args([str(specfile)])['debug'] is False
+    assert process_args([str(specfile), '--debug'])['debug'] is True
+    with pytest.raises(SystemExit):
+        process_args(['--help', str(specfile)])
+    assert '--debug' in capsys.readouterr().out
+
+
+def test_debug_logging_goes_to_stderr_and_does_not_leak(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    specfile: Path,
+) -> None:
+    """Test that --debug logs to stderr, stdout stays the spec, plain runs stay quiet."""
+    specfile.write_text(SPEC.replace('%description', 'BuildRequires:  gcc >= 12\n\n%description'))
+    monkeypatch.setattr(sys, 'argv', ['spec-cleaner', '--debug', str(specfile)])
+    assert main() == 0
+    captured = capsys.readouterr()
+    assert 'DEBUG:spec_cleaner.dependency_parser:' in captured.err
+    assert 'chunk:' in captured.err
+    assert captured.out.startswith('Name:           cli-test')
+    assert 'chunk:' not in captured.out
+
+    monkeypatch.setattr(sys, 'argv', ['spec-cleaner', str(specfile)])
+    assert main() == 0
+    captured = capsys.readouterr()
+    assert captured.err == ''
+    assert captured.out.startswith('Name:           cli-test')
+
+
+def test_module_loggers_have_no_hardcoded_level() -> None:
+    """Test that module loggers inherit their level instead of pinning ERROR."""
+    assert dependency_parser.logger.name == 'spec_cleaner.dependency_parser'
+    assert rpmpreamble.logger.name == 'spec_cleaner.rpmpreamble'
+    assert dependency_parser.logger.level == logging.NOTSET
+    assert rpmpreamble.logger.level == logging.NOTSET
 
 
 def test_output_must_not_be_overwritten(tmp_path: Path, specfile: Path) -> None:

@@ -7,6 +7,7 @@
 """Spec-cleaner formatting module."""
 
 import argparse
+import logging
 import os
 import sys
 from datetime import datetime
@@ -60,6 +61,11 @@ def process_args(argv: list[str]) -> dict[str, Any]:
         '--diff-prog',
         default='vimdiff',
         help='specify the diff binary to call with diff option.',
+    )
+    parser.add_argument(
+        '--debug',
+        action='store_true',
+        help='enable debug logging to stderr.',
     )
     parser.add_argument(
         '-f',
@@ -171,6 +177,27 @@ def process_args(argv: list[str]) -> dict[str, Any]:
     return options_dict
 
 
+def _configure_logging(debug: bool) -> None:
+    """
+    Apply the CLI logging level to the spec_cleaner logger hierarchy.
+
+    Debug records go to stderr so stdout stays the cleaned spec. The level
+    is set on every run, so a debug run does not leak into a later plain
+    run in the same process, and the handler is replaced so it writes to
+    the current stderr rather than one captured by an earlier run.
+    """
+    logger = logging.getLogger(__name__)
+    logger.setLevel(logging.DEBUG if debug else logging.ERROR)
+    logger.propagate = False
+    for handler in list(logger.handlers):
+        if handler.name == 'spec-cleaner-cli':
+            logger.removeHandler(handler)
+    handler = logging.StreamHandler(sys.stderr)
+    handler.set_name('spec-cleaner-cli')
+    handler.setFormatter(logging.Formatter('%(levelname)s:%(name)s:%(message)s'))
+    logger.addHandler(handler)
+
+
 def main() -> int:
     """
     Run main function.
@@ -183,6 +210,8 @@ def main() -> int:
     except RpmWrongArgsError as exception:
         sys.stderr.write(f'ERROR: {exception}\n')
         return 1
+
+    _configure_logging(options['debug'])
 
     try:
         cleaner = RpmSpecCleaner(options)
