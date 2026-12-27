@@ -134,8 +134,26 @@ class RpmPreamble(Section):
         self.subpkglicense: bool = options['subpkglicense']
         # License seen at any nesting level, so no placeholder is needed
         self._has_license = False
-        # modname detection
-        self.modname: str | None = None
+        # local macro definitions for PyPI URL rewriting: the raw
+        # single-token value of each %define/%global and of the
+        # Name/Version/Release/Epoch tags, or None for a macro that is
+        # defined in a shape that cannot be resolved locally (a
+        # conditional, parametric, multiline or multi-token definition,
+        # or an %undefine), so resolving it fails closed
+        self._macro_values: dict[str, str | None] = {}
+        # the macros each recorded %global value reads, transitively:
+        # %global expands eagerly at its output position, so a later
+        # definition of a macro it reads does not change what it
+        # expanded to and the %global becomes unresolvable instead of
+        # resolving against the final definitions
+        self._eager_macro_refs: dict[str, frozenset[str]] = {}
+        # formatted Source lines whose PyPI URL is rewritten at output
+        # time, once every definition in the preamble has been seen: a
+        # definition after the Source line is hoisted above it in the
+        # output, and a later redefinition is the value the output
+        # expands, so resolving while parsing would use a stale value
+        # and a second run would rewrite the URL again
+        self._pending_pypi_sources: list[str] = []
         # comments separated from a removed tag by a blank line are kept
         self._comments_before_blank = 0
 
@@ -221,6 +239,7 @@ class RpmPreamble(Section):
             self._handle_requires_eq,
             self._handle_requires_ge,
             self._handle_onelinecond_dep,
+            self._handle_undefine,
             self._handle_define,
             self._handle_prereq,
             # replace pwdutils with shadow in Requires (#247)
@@ -373,16 +392,18 @@ class RpmPreamble(Section):
             # no modname -> can't compile url
             return url
 
-        # TODO the following condition checks if the name contains a macro,
-        # and expects that if it does, the macro is called "modname". This is not
-        # always the case. It would be better to detect the name of the macro and
-        # browse local definitions to find its value.
+        # a macro in the filename name, whole (%{srcname}) or embedded
+        # (pytest-%{plugin}), resolves through the local definitions;
+        # an unresolvable macro leaves the url alone
         if '%' in modname:
-            if (modname == '%modname' or modname == '%{modname}') and self.modname:
-                modname = self.modname
-            else:
-                # don't know what to do
+            resolved = self._resolve_macro_value(modname)
+            if resolved is None or not self.reg.re_pypi_name.match(resolved):
                 return url
+            modname = resolved
+        # a dot segment is not a package name: it would move the
+        # canonical path out of /packages/<type>/
+        if modname in ('.', '..') or pkg_type in ('.', '..'):
+            return url
         path = f'/packages/{pkg_type}/{modname[0]}/{modname}/{filename}'
         # a bare trailing ';' is not a param, so urlparse drops it for
         # the schemes whose params it splits -- but it identifies a
@@ -404,6 +425,85 @@ class RpmPreamble(Section):
         fragment = f'#{parsed.fragment}' if parsed.fragment or '#' in url else ''
         base = parse.urlunparse(('https', 'files.pythonhosted.org', path, parsed.params, '', ''))
         return f'{base}{query}{fragment}'
+
+    def _resolve_macro_value(self, text: str, seen: frozenset[str] = frozenset()) -> str | None:
+        """
+        Resolve simple macro uses in text through the local definitions.
+
+        Only %{name} and %name uses of macros with a recorded
+        single-token value resolve, recursively, so a definition may
+        itself read another local macro or a preamble tag. Anything
+        else -- an unknown or conditionally defined macro, a
+        conditional, shell or lua expansion, the %% escape, a cycle --
+        returns None and the caller leaves the url alone.
+        """
+        resolved: list[str] = []
+        pos = 0
+        for match in self.reg.re_simple_macro_use.finditer(text):
+            literal = text[pos : match.start()]
+            if '%' in literal:
+                return None
+            name = match.group(1) or match.group(2)
+            if name in seen:
+                return None
+            value = self._macro_values.get(name)
+            if value is None:
+                return None
+            expanded = self._resolve_macro_value(value, seen | {name})
+            if expanded is None:
+                return None
+            resolved += [literal, expanded]
+            # a package name is short; a definition chain expanding
+            # past any plausible name is not one, and bounding the
+            # expansion keeps a doubling chain from blowing up
+            if sum(len(part) for part in resolved) > 200:
+                return None
+            pos = match.end()
+        literal = text[pos:]
+        if '%' in literal:
+            return None
+        resolved.append(literal)
+        return ''.join(resolved)
+
+    def _rewrite_pending_pypi_sources(self) -> None:
+        """
+        Rewrite the recorded Source lines with the final definitions.
+
+        The lines sit in the paragraph buckets, a conditional Source
+        flattened into its block's bucket, so every bucket is walked
+        recursively; each recorded line is rewritten once, however
+        many identical lines the preamble holds.
+        """
+        if not self._pending_pypi_sources:
+            return
+        pending: dict[str, int] = {}
+        for line in self._pending_pypi_sources:
+            pending[line] = pending.get(line, 0) + 1
+        self._pending_pypi_sources = []
+
+        def rewrite(items: list[GroupItem]) -> None:
+            for index, item in enumerate(items):
+                if not pending:
+                    return
+                if isinstance(item, list):
+                    rewrite(item)
+                elif isinstance(item, str) and pending.get(item):
+                    if pending[item] == 1:
+                        del pending[item]
+                    else:
+                        pending[item] -= 1
+                    if match := self.reg.re_source.match(item):
+                        prefix = item[: len(item) - len(match.group(2))]
+                        items[index] = prefix + self._fix_pypi_source(match.group(2))
+
+        # the buckets a Source line can land in first, so an identical
+        # line elsewhere (a define continuation) is never taken for it
+        first = ('source', 'conditions', 'build_conditions', 'open_conditions')
+        for paragraph in [self.paragraph, *self._oldstore]:
+            categories = first + tuple(c for c in paragraph.items if c not in first)
+            for category in categories:
+                rewrite(paragraph.items[category])
+            rewrite(paragraph.current_group)
 
     def _place_define_condition(self, sub_has_bconds: bool, sub_has_defines: bool) -> None:
         """
@@ -1230,12 +1330,16 @@ class RpmPreamble(Section):
             # only the HTTPS availability enhancement is skipped.
             pass
 
-        if not self.minimal:
-            source = self._fix_pypi_source(source)
-            if secure_source_available:
-                source = self._make_secure_url(source, skip_availabilty_check=True)
+        if not self.minimal and secure_source_available:
+            source = self._make_secure_url(source, skip_availabilty_check=True)
         self._flag_macro_in_filename(source, 'Source')
         self._add_line_value_to('source', source, key=f'Source{match.group(1)}')
+        if not self.minimal:
+            # the PyPI rewrite waits for output(), when every local
+            # definition in the preamble has been seen
+            element = self.paragraph.items['source'][-1]
+            stored: GroupItem = element[-1] if isinstance(element, list) else element
+            self._pending_pypi_sources.append(str(stored))
         return True
 
     def _handle_patch(self, line: str) -> bool:
@@ -1424,10 +1528,94 @@ class RpmPreamble(Section):
         else:
             self._add_line_to('define', line)
 
-        # catch "modname" for use in pypi url rewriting
-        if match := self.reg.re_modname_define.match(line):
-            # a macro value cannot be put into the url path
-            self.modname = None if match.group(1).startswith('%') else match.group(1)
+        self._record_macro_definition(line)
+        return True
+
+    # the macros the preamble tags define; a %define/%global of one of
+    # these is hoisted above the tag in the output, so the tag value is
+    # the one the output expands and the definition is not recorded
+    _TAG_MACROS = frozenset({'name', 'version', 'release', 'epoch'})
+
+    def _macro_refs(self, value: str) -> frozenset[str]:
+        """Return the macros a value reads, through the recorded definitions."""
+        refs: set[str] = set()
+        pending = [value]
+        while pending:
+            for match in self.reg.re_simple_macro_use.finditer(pending.pop()):
+                name = match.group(1) or match.group(2)
+                if name not in refs:
+                    refs.add(name)
+                    if recorded := self._macro_values.get(name):
+                        pending.append(recorded)
+        return frozenset(refs)
+
+    def _set_macro_value(self, name: str, value: str | None, eager: bool = False) -> None:
+        """Record a macro value, poisoning eager %globals that read it."""
+        refs = self._macro_refs(value) if eager and value is not None else frozenset()
+        for eager_name, eager_refs in list(self._eager_macro_refs.items()):
+            if eager_name != name and name in eager_refs:
+                self._macro_values[eager_name] = None
+                del self._eager_macro_refs[eager_name]
+        self._macro_values[name] = value
+        if refs:
+            self._eager_macro_refs[name] = refs
+        else:
+            self._eager_macro_refs.pop(name, None)
+
+    def _record_macro_definition(self, line: str) -> None:
+        """Record a %define/%global value for PyPI URL rewriting."""
+        if self.reg.re_onelinecond.match(line):
+            # a definition or %undefine behind a one-line condition may
+            # or may not take effect: the macro is unresolvable either
+            # way; a %define of a tag macro is hoisted above the tag
+            # and stays ignored, an %undefine of one is not
+            for name in self.reg.re_macro_definition.findall(line):
+                if name not in self._TAG_MACROS:
+                    self._set_macro_value(name, None)
+            for name in self.reg.re_macro_undefine.findall(line):
+                self._set_macro_value(name, None)
+            return
+        if match := self.reg.re_macro_define.match(line):
+            kind, name, params, value = match.groups()
+            if name in self._TAG_MACROS:
+                return
+            # a parametric, multiline or conditional definition, and
+            # one with no value, cannot be resolved locally
+            if params or value is None or self.multiline or self.condition:
+                self._set_macro_value(name, None)
+            else:
+                self._set_macro_value(name, value, eager=kind.lower() == 'global')
+        elif match := self.reg.re_macro_definition.match(line):
+            # a definition the single-token shape does not cover, eg a
+            # multi-token value: unresolvable, and it replaces any
+            # earlier resolvable definition
+            name = match.group(1)
+            if name not in self._TAG_MACROS:
+                self._set_macro_value(name, None)
+
+    def _record_tag_macro(self, name: str, value: str) -> None:
+        """Record a Name/Version/Release/Epoch tag value as its macro."""
+        # a %global reading a tag macro is relocated below the tag in
+        # the output, so the first tag record does not poison it; a
+        # repeated tag does, as which value it expanded against is
+        # then unclear
+        if name in self._macro_values:
+            self._set_macro_value(name, None)
+        # a conditional tag, and a value that is not one token, cannot
+        # be resolved locally
+        if self.condition or not value or any(char.isspace() for char in value):
+            self._macro_values[name] = None
+        else:
+            self._macro_values[name] = value
+        self._eager_macro_refs.pop(name, None)
+
+    def _handle_undefine(self, line: str) -> bool:
+        """Handle %undefine, dropping the recorded macro value."""
+        if not (match := self.reg.re_undefine.match(line)):
+            return False
+        if name := match.group(1):
+            self._set_macro_value(name, None)
+        self._add_line_to('misc', line)
         return True
 
     def _is_kernel_module_line(self, line: str) -> bool:
@@ -1521,6 +1709,7 @@ class RpmPreamble(Section):
         if not (match := self.reg.re_release.match(line)):
             return False
         value = match.group(1)
+        self._record_tag_macro('release', value)
         if re.search(r'[a-zA-Z\s]', value):
             self._add_line_value_to('release', value)
         else:
@@ -1585,6 +1774,7 @@ class RpmPreamble(Section):
         # Serial: is the obsolete name for Epoch:; rewrite to preserve the value
         # rather than dropping it (rpm >= 4.20 rejects Serial: as unknown tag).
         if match := self.reg.re_serial.match(line):
+            self._record_tag_macro('epoch', match.group(1))
             self._add_line_value_to('epoch', match.group(1))
             return True
         # loop for all other matching categories which
@@ -1611,6 +1801,8 @@ class RpmPreamble(Section):
                 # sibling head macros do, or arguments and trailing
                 # comments would be lost
                 value = line if category == 'tail' else match.group(len(match.groups()))
+                if category in self._TAG_MACROS:
+                    self._record_tag_macro(category, value)
                 self._add_line_value_to(category, value)
                 return True
 
@@ -1717,6 +1909,7 @@ class RpmPreamble(Section):
     def output(self, fout: IO[str], newline: bool = True, new_class: str | None = None) -> None:
         """Dump the results to the output list."""
         self._flush_dep_continuation()
+        self._rewrite_pending_pypi_sources()
         lines = self.paragraph.flatten_output(self._needs_license_placeholder())
         self.lines += lines
         # Section.output only compares the name against 'RpmScriptlets'
