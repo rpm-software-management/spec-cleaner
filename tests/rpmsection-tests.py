@@ -2662,6 +2662,10 @@ EMBRACE_COMMAND_POSITIONS = [
     # expands to, while unbraced they would go to the macro's option
     # parser ('Unknown option - in cargo_build()')
     ('%{cargo_build} --locked -p foo', '%{cargo_build} --locked -p foo'),
+    # the --all shape of gh#573: a long option directly behind the
+    # braced use, with no -- separator, keeps its braces too
+    ('%{cargo_build} --all', '%{cargo_build} --all'),
+    ('%{cargo_test} --all', '%{cargo_test} --all'),
     ('%{cargo_test} -p foo', '%{cargo_test} -p foo'),
     ('%{ldconfig_scriptlets} -n foo', '%{ldconfig_scriptlets} -n foo'),
     # the same holds in the body of a conditional macro
@@ -2687,6 +2691,8 @@ BARE_CARGO_ARGS = [
     ('%cargo_build -p foo', '%cargo_build -- -p foo'),
     ('%cargo_test -p foo', '%cargo_test -- -p foo'),
     ('%cargo_build --locked -p foo', '%cargo_build -- --locked -p foo'),
+    ('%cargo_build --all', '%cargo_build -- --all'),
+    ('%cargo_test --all', '%cargo_test -- --all'),
     # macro and quoted arguments gain the separator too
     ('%cargo_build %{args}', '%cargo_build -- %{args}'),
     ('%cargo_build "--features foo"', '%cargo_build -- "--features foo"'),

@@ -13,6 +13,7 @@ Braced argument-taking macros followed by options keep their braces.
 
 %build
 %{cargo_build} --locked -p foo
+%{cargo_build} --all
 %cargo_build --locked -p foo
 %cargo_build
 %cargo_build -- -p foo
@@ -23,6 +24,7 @@ Braced argument-taking macros followed by options keep their braces.
 
 %check
 %{cargo_test} -p foo
+%{cargo_test} --all
 %cargo_test -p foo
 %{?with_check:%{cargo_test} -p bar}
 
