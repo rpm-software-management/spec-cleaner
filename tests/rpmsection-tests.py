@@ -2720,6 +2720,21 @@ def test_bare_cargo_args(
     assert _cleaned_line(default_options, False, line) == expected
 
 
+@pytest.mark.parametrize(
+    ('line', 'full', 'minimal'),
+    [
+        ('%cargo_build --all', '%cargo_build -- --all', '%cargo_build --all'),
+        ('%cargo_test --all', '%cargo_test -- --all', '%cargo_test --all'),
+    ],
+)
+def test_bare_cargo_all_args_modes(
+    default_options: Callable[..., dict[str, Any]], line: str, full: str, minimal: str
+) -> None:
+    """The bare --all shape gains the separator only in full mode."""
+    assert _cleaned_line(default_options, False, line) == full
+    assert _cleaned_line(default_options, True, line) == minimal
+
+
 def test_bare_cargo_args_line_continuation(
     default_options: Callable[..., dict[str, Any]],
 ) -> None:
