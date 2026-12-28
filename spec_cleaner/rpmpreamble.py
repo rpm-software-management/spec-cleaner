@@ -426,44 +426,68 @@ class RpmPreamble(Section):
         base = parse.urlunparse(('https', 'files.pythonhosted.org', path, parsed.params, '', ''))
         return f'{base}{query}{fragment}'
 
-    def _resolve_macro_value(self, text: str, seen: frozenset[str] = frozenset()) -> str | None:
+    def _resolve_macro_value(self, text: str) -> str | None:
         """
         Resolve simple macro uses in text through the local definitions.
 
         Only %{name} and %name uses of macros with a recorded
-        single-token value resolve, recursively, so a definition may
-        itself read another local macro or a preamble tag. Anything
-        else -- an unknown or conditionally defined macro, a
-        conditional, shell or lua expansion, the %% escape, a cycle --
-        returns None and the caller leaves the url alone.
+        single-token value resolve, so a definition may itself read
+        another local macro or a preamble tag. Anything else -- an
+        unknown or conditionally defined macro, a conditional, shell
+        or lua expansion, the %% escape, a cycle -- returns None and
+        the caller leaves the url alone. The walk is iterative with
+        an explicit stack: a definition chain thousands of links long
+        must not hit the recursion limit and crash the CLI.
         """
-        resolved: list[str] = []
-        pos = 0
-        for match in self.reg.re_simple_macro_use.finditer(text):
-            literal = text[pos : match.start()]
+
+        # each frame: [text, matches, next match index, pos, resolved, name]
+        # name is the macro whose value the frame expands (None at top),
+        # removed from the path set when the frame completes
+        def frame(value: str, name: str | None) -> list[Any]:
+            return [value, list(self.reg.re_simple_macro_use.finditer(value)), 0, 0, [], name]
+
+        stack = [frame(text, None)]
+        path: set[str] = set()
+        result: str | None = None
+        while stack:
+            value, matches, index, pos, resolved, name = stack[-1]
+            if index < len(matches):
+                match = matches[index]
+                stack[-1][2] += 1
+                literal = value[pos : match.start()]
+                if '%' in literal:
+                    return None
+                macro = match.group(1) or match.group(2)
+                if macro in path:
+                    return None
+                recorded = self._macro_values.get(macro)
+                if recorded is None:
+                    return None
+                resolved.append(literal)
+                stack[-1][3] = match.end()
+                # a package name is short; a definition chain expanding
+                # past any plausible name is not one, and bounding the
+                # expansion keeps a doubling chain from blowing up
+                if sum(len(part) for part in resolved) > 200:
+                    return None
+                path.add(macro)
+                stack.append(frame(recorded, macro))
+                continue
+            literal = value[pos:]
             if '%' in literal:
                 return None
-            name = match.group(1) or match.group(2)
-            if name in seen:
+            resolved.append(literal)
+            result = ''.join(resolved)
+            if len(result) > 200:
                 return None
-            value = self._macro_values.get(name)
-            if value is None:
-                return None
-            expanded = self._resolve_macro_value(value, seen | {name})
-            if expanded is None:
-                return None
-            resolved += [literal, expanded]
-            # a package name is short; a definition chain expanding
-            # past any plausible name is not one, and bounding the
-            # expansion keeps a doubling chain from blowing up
-            if sum(len(part) for part in resolved) > 200:
-                return None
-            pos = match.end()
-        literal = text[pos:]
-        if '%' in literal:
-            return None
-        resolved.append(literal)
-        return ''.join(resolved)
+            stack.pop()
+            if name is not None:
+                path.discard(name)
+            if stack:
+                stack[-1][4].append(result)
+                if sum(len(part) for part in stack[-1][4]) > 200:
+                    return None
+        return result
 
     def _rewrite_pending_pypi_sources(self) -> None:
         """
@@ -1585,7 +1609,7 @@ class RpmPreamble(Section):
                 self._set_macro_value(name, None)
             else:
                 self._set_macro_value(name, value, eager=kind.lower() == 'global')
-        elif match := self.reg.re_macro_definition.match(line):
+        elif match := self.reg.re_macro_definition.match(line.lstrip()):
             # a definition the single-token shape does not cover, eg a
             # multi-token value: unresolvable, and it replaces any
             # earlier resolvable definition
@@ -1709,11 +1733,12 @@ class RpmPreamble(Section):
         if not (match := self.reg.re_release.match(line)):
             return False
         value = match.group(1)
-        self._record_tag_macro('release', value)
-        if re.search(r'[a-zA-Z\s]', value):
-            self._add_line_value_to('release', value)
-        else:
-            self._add_line_value_to('release', '0')
+        # a numeric Release is rewritten to 0 in the output, so that
+        # is the value %{release} expands to there; recording the raw
+        # value would rewrite a PyPI path again on the second pass
+        output_value = value if re.search(r'[a-zA-Z\s]', value) else '0'
+        self._record_tag_macro('release', output_value)
+        self._add_line_value_to('release', output_value)
         return True
 
     def _handle_summary_localized(self, line: str) -> bool:
