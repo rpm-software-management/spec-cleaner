@@ -1,4 +1,6 @@
 %define plugin xdist
+%define stale old
+  %define stale foo bar
 %global srcname requests
 %define base pytest
 %define chain %{base}-%{plugin}
@@ -27,6 +29,7 @@ Source8:        https://pypi.io/packages/source/g/%{gone}/%{gone}-%{version}.tar
 Source9:        https://pypi.io/packages/source/p/%param/%param-%{version}.tar.gz
 Source10:       https://pypi.io/packages/source/s/%{shellname}/%{shellname}-%{version}.tar.gz
 Source11:       https://pypi.io/packages/source/o/%{oneline_name}/%{oneline_name}-%{version}.tar.gz
+Source12:       https://pypi.io/packages/source/o/%{stale}/%{stale}-%{version}.tar.gz
 %undefine gone
 
 %changelog

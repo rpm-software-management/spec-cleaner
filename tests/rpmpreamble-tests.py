@@ -1744,6 +1744,18 @@ class TestRpmPreamble:
         preamble._record_macro_definition(line)
         assert preamble._resolve_macro_value('%{srcname}') is None
 
+    def test_numeric_release_records_output_value(self, preamble: RpmPreamble) -> None:
+        """Test a numeric Release records the 0 the output rewrites it to."""
+        assert preamble._handle_release('Release:        1')
+        assert preamble._resolve_macro_value('foo%{release}') == 'foo0'
+
+    def test_long_macro_chain_resolves(self, preamble: RpmPreamble) -> None:
+        """Test a macro chain thousands of links long does not crash."""
+        for index in range(5000):
+            preamble._record_macro_definition(f'%define m{index} %{{m{index + 1}}}')
+        preamble._record_macro_definition('%define m5000 foo')
+        assert preamble._resolve_macro_value('%{m0}') == 'foo'
+
     def test_macro_in_patch_source_filename_dot_slash_url_macro(
         self, preamble: RpmPreamble
     ) -> None:
