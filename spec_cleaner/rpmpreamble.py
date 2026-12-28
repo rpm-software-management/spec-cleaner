@@ -4,6 +4,7 @@ import logging
 import os.path
 import re
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from functools import cached_property
 from http.client import HTTPException, HTTPResponse
 from pathlib import PurePosixPath
@@ -28,6 +29,17 @@ from .rpmpreambleelements import MacroLine, RpmPreambleElements, Unit
 from .rpmregexp import get_argument_macros
 from .rpmrequirestoken import RpmRequiresToken
 from .rpmsection import Section
+
+
+@dataclass
+class _MacroFrame:
+    text: str
+    matches: list[re.Match[str]]
+    name: str | None
+    index: int = 0
+    pos: int = 0
+    resolved: list[str] = field(default_factory=list)
+
 
 logger = logging.getLogger(__name__)
 
@@ -440,20 +452,27 @@ class RpmPreamble(Section):
         must not hit the recursion limit and crash the CLI.
         """
 
-        # each frame: [text, matches, next match index, pos, resolved, name]
         # name is the macro whose value the frame expands (None at top),
         # removed from the path set when the frame completes
-        def frame(value: str, name: str | None) -> list[Any]:
-            return [value, list(self.reg.re_simple_macro_use.finditer(value)), 0, 0, [], name]
+        def frame(value: str, name: str | None) -> _MacroFrame:
+            return _MacroFrame(value, list(self.reg.re_simple_macro_use.finditer(value)), name)
 
         stack = [frame(text, None)]
         path: set[str] = set()
         result: str | None = None
         while stack:
-            value, matches, index, pos, resolved, name = stack[-1]
+            current = stack[-1]
+            value, matches, index, pos, resolved, name = (
+                current.text,
+                current.matches,
+                current.index,
+                current.pos,
+                current.resolved,
+                current.name,
+            )
             if index < len(matches):
                 match = matches[index]
-                stack[-1][2] += 1
+                current.index += 1
                 literal = value[pos : match.start()]
                 if '%' in literal:
                     return None
@@ -464,7 +483,7 @@ class RpmPreamble(Section):
                 if recorded is None:
                     return None
                 resolved.append(literal)
-                stack[-1][3] = match.end()
+                current.pos = match.end()
                 # a package name is short; a definition chain expanding
                 # past any plausible name is not one, and bounding the
                 # expansion keeps a doubling chain from blowing up
@@ -484,8 +503,8 @@ class RpmPreamble(Section):
             if name is not None:
                 path.discard(name)
             if stack:
-                stack[-1][4].append(result)
-                if sum(len(part) for part in stack[-1][4]) > 200:
+                stack[-1].resolved.append(result)
+                if sum(len(part) for part in stack[-1].resolved) > 200:
                     return None
         return result
 
