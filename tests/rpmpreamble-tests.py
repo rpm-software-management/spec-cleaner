@@ -1756,6 +1756,22 @@ class TestRpmPreamble:
         preamble._record_macro_definition('%define m5000 foo')
         assert preamble._resolve_macro_value('%{m0}') == 'foo'
 
+    @pytest.mark.parametrize(
+        ('values', 'text'),
+        [
+            # the literal before the macro already passes the bound
+            ({'foo': 'bar'}, 'x' * 201 + '%{foo}'),
+            # each expansion fits, together they pass the bound
+            ({'a': 'x' * 150, 'b': 'y' * 100}, '%{a}%{b}'),
+        ],
+    )
+    def test_macro_expansion_past_bound_unresolvable(
+        self, preamble: RpmPreamble, values: dict[str, str | None], text: str
+    ) -> None:
+        """Test an expansion past the name bound does not resolve."""
+        preamble._macro_values = values
+        assert preamble._resolve_macro_value(text) is None
+
     def test_macro_in_patch_source_filename_dot_slash_url_macro(
         self, preamble: RpmPreamble
     ) -> None:
