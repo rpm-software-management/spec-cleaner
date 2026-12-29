@@ -1,4 +1,7 @@
 %define plugin xdist
+%define kernel_module_name requests
+%define kernel_ref %{kernel_module_name}
+%define kernel_chain %{kernel_ref}
 %define stale old
   %define stale foo bar
 %global srcname requests
@@ -28,6 +31,9 @@ Source9:        https://pypi.io/packages/source/p/%{param}/%{param}-%{version}.t
 Source10:       https://pypi.io/packages/source/s/%{shellname}/%{shellname}-%{version}.tar.gz
 Source11:       https://pypi.io/packages/source/o/%{oneline_name}/%{oneline_name}-%{version}.tar.gz
 Source12:       https://pypi.io/packages/source/o/%{stale}/%{stale}-%{version}.tar.gz
+Source13:       https://pypi.io/packages/source/r/%{kernel_module_name}/%{kernel_module_name}-%{version}.tar.gz
+Source14:       https://pypi.io/packages/source/r/%{kernel_ref}/%{kernel_ref}-%{version}.tar.gz
+Source15:       https://pypi.io/packages/source/r/%{kernel_chain}/%{kernel_chain}-%{version}.tar.gz
 %define late_name late
 %define plugin other
 %undefine gone

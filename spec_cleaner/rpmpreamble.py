@@ -1566,12 +1566,13 @@ class RpmPreamble(Section):
         # so does a line referencing one: an eager %global reading such a
         # macro must not be hoisted above its definition. A bare mention
         # of the text in a value is not a reference, so it stays put.
-        if not self.multiline and self._is_kernel_module_line(line):
+        below_source = not self.multiline and self._is_kernel_module_line(line)
+        if below_source:
             self._add_line_to('misc', line)
         else:
             self._add_line_to('define', line)
 
-        self._record_macro_definition(line)
+        self._record_macro_definition(line, below_source=below_source)
         return True
 
     # the macros the preamble tags define; a %define/%global of one of
@@ -1605,13 +1606,15 @@ class RpmPreamble(Section):
         else:
             self._eager_macro_refs.pop(name, None)
 
-    def _record_macro_definition(self, line: str) -> None:
+    def _record_macro_definition(self, line: str, below_source: bool = False) -> None:
         """Record a %define/%global value for PyPI URL rewriting."""
-        if self.reg.re_onelinecond.match(line):
-            # a definition or %undefine behind a one-line condition may
-            # or may not take effect: the macro is unresolvable either
-            # way; a %define of a tag macro is hoisted above the tag
-            # and stays ignored, an %undefine of one is not
+        if below_source or self.reg.re_onelinecond.match(line):
+            # emitted below Source in the output, so the value is not
+            # available where the Source rewrite would use it; a
+            # definition or %undefine behind a one-line condition may
+            # or may not take effect: unresolvable either way. A
+            # %define of a tag macro is hoisted above the tag and
+            # stays ignored, an %undefine of one is not
             for name in self.reg.re_macro_definition.findall(line):
                 if name not in self._TAG_MACROS:
                     self._set_macro_value(name, None)
