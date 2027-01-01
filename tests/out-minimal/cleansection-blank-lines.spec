@@ -7,6 +7,11 @@ true
 %files
 %{_datadir}/foo
 
+%clean
+rm -rf %{_builddir}/tmpdata
+
+rm -rf %{buildroot}
+
 %files sub
 %{_bindir}/sub
 
