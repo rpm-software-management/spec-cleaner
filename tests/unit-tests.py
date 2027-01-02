@@ -100,7 +100,7 @@ class TestDetectNewSection:
         assert cleaner._is_clean_section_end('%if %{with foo}') is True
         assert cleaner._is_clean_section_end('%ifarch x86_64') is True
         # a section header ends the section elsewhere, not here, and a
-        # comment or any other macro line is still %clean body to drop
+        # comment or any other macro line is still %clean body
         assert cleaner._is_clean_section_end('%files') is False
         assert cleaner._is_clean_section_end('# comment') is False
         assert cleaner._is_clean_section_end('%__rm') is False
@@ -130,6 +130,116 @@ class TestDetectNewSection:
         cleaner.current_section = RpmPreamble(cleaner.options)
         result = cleaner._is_clean_section_end('%files')
         assert result is False
+
+    def test_clean_body_superfluous_only_buildroot_removal(self, cleaner: RpmSpecCleaner) -> None:
+        """A %clean body doing other work is not superfluous."""
+        section = RpmClean(cleaner.options)
+        for lines, expected in [
+            (['%clean', 'rm -rf %{buildroot}'], True),
+            (['%clean', '%{?buildroot:%__rm -rf "%{buildroot}"}'], True),
+            (['%clean', 'rm -rf \\', '    $RPM_BUILD_ROOT \\', '    %{buildroot}'], True),
+            (['%clean'], True),
+            # systemd removes generated files beside the buildroot
+            (['%clean', 'rm -rf %{buildroot}', 'rm -f %{name}.lang debugfiles.list'], False),
+            (['%clean', 'rm -rf \\', '    $RPM_BUILD_ROOT \\', '    debugfiles.list'], False),
+            (['%clean', '%{__brp} -e %{buildroot}'], False),
+            (['%clean', 'rm -rf %{buildroot} >/dev/null'], True),
+            (['%clean', 'rm -rf %{buildroot} >%{name}.lang'], False),
+            (['%clean', 'rm -rf -- -debugfiles.list %{buildroot}'], False),
+            (['%clean', '# tidy up \\', 'rm -f %{name}.lang'], False),
+            (['%clean', 'rm -rf %{buildroot} # tidy \\', 'rm -f %{name}.lang'], False),
+            # a tab before the comment marker starts the comment too
+            (['%clean', 'rm -rf %{buildroot}\t# tidy \\', 'rm -f %{name}.lang'], False),
+            # a continued word stays one word: #foo glued onto the
+            # buildroot operand is not a comment
+            (['%clean', 'rm -rf %{buildroot}\\', '#foo'], False),
+            (['%clean', 'rm -rf\\', ' %{buildroot}'], True),
+            (['%clean', 'rm -rf \\', '\t%{buildroot}'], True),
+            (['%clean', 'rm -rf - %{buildroot}'], False),
+            (['%clean', ':'], True),
+            (['%clean', 'rm -rf %{buildroot} > /dev/null'], True),
+            (['%clean', 'rm -rf %{buildroot} > debug.log'], False),
+            (['%clean', 'rm -rf %{buildroot} \\'], True),
+            # a substitution glued to a flag is work, not a plain flag
+            (['%clean', 'rm -rf$(touch debug.log) %{buildroot}'], False),
+            (['%clean', 'rm --preserve-root=%{lua:print(1)} %{buildroot}'], False),
+            # a quoted #foo is an operand file, not a comment, in
+            # either quote spelling
+            (['%clean', 'rm -rf %{buildroot} -- "#foo"'], False),
+            (['%clean', "rm -rf %{buildroot} -- '#foo'"], False),
+            # a quoted redirection is an operand file too, while a
+            # quoted target still names where the output goes
+            (['%clean', 'rm -rf %{buildroot} ">/dev/null"'], False),
+            (['%clean', 'rm -rf %{buildroot} ">" /dev/null'], False),
+            (['%clean', 'rm -rf %{buildroot} > "/dev/null"'], True),
+            # single quotes stop $RPM_BUILD_ROOT expanding in the
+            # shell; %{buildroot} expands before the shell either way
+            (['%clean', "rm -rf '$RPM_BUILD_ROOT'"], False),
+            (['%clean', 'rm -rf "$RPM_BUILD_ROOT"'], True),
+            (['%clean', "rm -rf '%{buildroot}'"], True),
+            # quoting a flag or the buildroot operand changes nothing
+            (['%clean', 'rm "-rf" -- "%{buildroot}"'], True),
+            # a hash inside quotes after a space is operand content,
+            # not a comment: splitting the line blind turned the
+            # quoted path into the buildroot plus a comment and
+            # dropped the section
+            (['%clean', 'rm -rf "%{buildroot} #"'], False),
+            (['%clean', "rm -rf '%{buildroot} #foo'"], False),
+            (['%clean', 'rm -rf %{buildroot} -- ";#"'], False),
+            (['%clean', 'rm -rf "%{buildroot}'], False),
+            (['%clean', 'rm -rf "%{buildroot}" # tidy'], True),
+            # a quoted hash does not start a comment, so a trailing
+            # backslash still continues the command onto the operand
+            (['%clean', 'rm -rf "%{buildroot} #x" \\', '    %{buildroot}'], False),
+            # separators and comments count only outside quotes
+            (['%clean', 'rm -rf %{buildroot}; rm -rf %{buildroot}'], True),
+            (['%clean', 'rm -rf %{buildroot} && rm -rf %{buildroot}'], True),
+            (['%clean', 'rm -rf %{buildroot}||rm -rf /'], False),
+            (['%clean', ':; rm -rf %{buildroot}'], True),
+            (['%clean', 'true && rm -rf %{buildroot}'], True),
+            (['%clean', 'rm -rf %{buildroot} # tidy; rm -rf /'], True),
+            (['%clean', 'rm -rf %{buildroot}; # tidy'], True),
+            (['%clean', 'rm -rf %{buildroot} \\;'], False),
+            (['%clean', 'rm -rf %{buildroot} \\#foo'], False),
+            (['%clean', 'rm -rf ""'], False),
+            (['%clean', 'rm -rf "\\$RPM_BUILD_ROOT"'], False),
+            (['%clean', 'rm -rf \\$RPM_BUILD_ROOT'], False),
+            (['%clean', 'rm -rf %{buildroot} > "/dev/null" 2>&1'], True),
+            (['%clean', "rm -rf '$RPM_BUILD_ROOT/x'"], False),
+            (['%clean', 'rm\t-rf\t%{buildroot}'], True),
+            (['%clean', '%{?buildroot:true}'], True),
+            (['%clean', '%{?buildroot:rm -rf /}'], False),
+            (['%clean', '%{?buildroot:rm -rf %{buildroot}; rm -rf /}'], False),
+            (['%clean', 'rm -rf "%{buildroot}\\"x" # tidy \\', 'rm -f x.lang'], False),
+            (['%clean', 'rm -rf %{buildroot}; rm -rf / # tidy \\', 'rm -f x.lang'], False),
+            # an escape or quote boundary inside the operand spelling
+            # reconstructs it from pieces nothing expands that way
+            (['%clean', 'rm -rf $\\RPM_BUILD_ROOT'], False),
+            (['%clean', "rm -rf $'RPM_BUILD_ROOT'"], False),
+            (['%clean', 'rm -rf "$RPM"_BUILD_ROOT'], False),
+            (['%clean', "rm -rf %{build'root'}"], False),
+            (['%clean', 'rm -rf %\\{buildroot}'], False),
+            # a backslash before trailing whitespace escapes that
+            # whitespace; only a backslash at end of line continues
+            (['%clean', 'rm -rf %{buildroot}\\ ', ''], False),
+            (['%clean', 'rm -rf %{buildroot}\\ ', ' # tidy'], False),
+            (['%clean', '%{?buildroot:}'], True),
+            (['%clean', 'rm -rf %{buildroot} && rm -rf / # tidy \\', 'rm -f x.lang'], False),
+            # a continuation inside single quotes or a macro spelling
+            # is literal content, not a join
+            (['%clean', "rm -rf '%{buildroot}\\", "'"], False),
+            (['%clean', 'rm -rf %{build\\', 'root}'], False),
+            (['%clean', 'rm -rf %build\\', 'root'], False),
+            (['%clean', 'rm -rf $RPM_BUILD_\\', 'ROOT'], True),
+            (['%clean', 'rm -rf %{buildroot}&&true'], True),
+            (['%clean', 'rm -rf %{buildroot}||true'], True),
+            (['%clean', '%\\{__rm} -rf %{buildroot}'], False),
+            (['%clean', 'rm -rf %{buildroot}\\#foo \\', '    %{buildroot}'], False),
+            (['%clean', 'rm -rf %\\', 'buildroot'], False),
+            (['%clean', 'rm -rf %\\', '{buildroot}'], False),
+        ]:
+            section.lines = lines
+            assert section._body_is_superfluous() is expected, lines
 
     def test_detect_new_section_stays(self, cleaner: RpmSpecCleaner) -> None:
         """Detect returns None when staying in same section."""

@@ -1,0 +1,8 @@
+%install
+make install
+
+%clean
+rm -f extra
+# files
+%files
+%{_bindir}/main

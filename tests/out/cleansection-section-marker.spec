@@ -6,6 +6,12 @@
 %files
 %{_bindir}/main
 
+%clean
+# SECTION remove the buildroot
+rm -rf %{buildroot}
+# /SECTION
+rm -rf %{_tmppath}
+
 %files sub
 %{_bindir}/sub
 

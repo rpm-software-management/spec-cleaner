@@ -453,9 +453,9 @@ class RpmSpecCleaner:
                 return True
 
             # We can have locally defined variables in phases
-            if not isinstance(self.current_section, (RpmInstall, RpmCheck, RpmBuild, RpmPrep)) and (
-                self.reg.re_define.match(line) or self.reg.re_global.match(line)
-            ):
+            if not isinstance(
+                self.current_section, (RpmInstall, RpmCheck, RpmBuild, RpmPrep, RpmClean)
+            ) and (self.reg.re_define.match(line) or self.reg.re_global.match(line)):
                 # a one-line define that continues a scriptlet or file list body is local to it
                 return not (
                     isinstance(self.current_section, (RpmScriptlets, RpmFiles))
@@ -527,8 +527,8 @@ class RpmSpecCleaner:
         return hasattr(self.current_section, 'multiline') and self.current_section.multiline
 
     def _is_clean_codeblock_end(self, line: str) -> bool:
-        """Check if the line ends a codeblock in the dropped %clean body. Return True if so."""
-        # comment markers opened in the dropped %clean body wrap nothing
+        """Check if the line ends a codeblock in the %clean body. Return True if so."""
+        # comment markers opened in the %clean body wrap nothing
         return bool(
             isinstance(self.current_section, RpmClean)
             and self.current_section.codeblocks
@@ -625,7 +625,7 @@ class RpmSpecCleaner:
     def _is_clean_section_end(self, line: str) -> bool:
         """Check if we end the %clean section on a blank line followed by a conditional opener or a section-generating macro. Return True if so."""
         # Only a conditional opener or a section-generating macro after a
-        # blank line ends the dropped %clean body here. Section headers,
+        # blank line ends the %clean body here. Section headers,
         # conditional closers and codeblock ends are handled before this
         # is reached, and a comment or any other macro line after a blank
         # is still %clean body to drop, not the start of the next section.
@@ -894,9 +894,6 @@ class RpmSpecCleaner:
                     continue
 
             self.current_section.add(line)
-            # keep %clean lines out of the previous-line tracking
-            if isinstance(self.current_section, RpmClean):
-                continue
             self._previous_line = line
             if line != '' and not line.startswith('#'):
                 self._previous_nonempty_line = line

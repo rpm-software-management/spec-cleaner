@@ -16,6 +16,7 @@
 build
 changelog
 check
+clean
 conf
 filetriggerin
 filetriggerpostun
