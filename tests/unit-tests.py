@@ -179,6 +179,64 @@ class TestDetectNewSection:
             (['%clean', "rm -rf '%{buildroot}'"], True),
             # quoting a flag or the buildroot operand changes nothing
             (['%clean', 'rm "-rf" -- "%{buildroot}"'], True),
+            # a hash inside quotes after a space is operand content,
+            # not a comment: splitting the line blind turned the
+            # quoted path into the buildroot plus a comment and
+            # dropped the section
+            (['%clean', 'rm -rf "%{buildroot} #"'], False),
+            (['%clean', "rm -rf '%{buildroot} #foo'"], False),
+            (['%clean', 'rm -rf %{buildroot} -- ";#"'], False),
+            (['%clean', 'rm -rf "%{buildroot}'], False),
+            (['%clean', 'rm -rf "%{buildroot}" # tidy'], True),
+            # a quoted hash does not start a comment, so a trailing
+            # backslash still continues the command onto the operand
+            (['%clean', 'rm -rf "%{buildroot} #x" \\', '    %{buildroot}'], False),
+            # separators and comments count only outside quotes
+            (['%clean', 'rm -rf %{buildroot}; rm -rf %{buildroot}'], True),
+            (['%clean', 'rm -rf %{buildroot} && rm -rf %{buildroot}'], True),
+            (['%clean', 'rm -rf %{buildroot}||rm -rf /'], False),
+            (['%clean', ':; rm -rf %{buildroot}'], True),
+            (['%clean', 'true && rm -rf %{buildroot}'], True),
+            (['%clean', 'rm -rf %{buildroot} # tidy; rm -rf /'], True),
+            (['%clean', 'rm -rf %{buildroot}; # tidy'], True),
+            (['%clean', 'rm -rf %{buildroot} \\;'], False),
+            (['%clean', 'rm -rf %{buildroot} \\#foo'], False),
+            (['%clean', 'rm -rf ""'], False),
+            (['%clean', 'rm -rf "\\$RPM_BUILD_ROOT"'], False),
+            (['%clean', 'rm -rf \\$RPM_BUILD_ROOT'], False),
+            (['%clean', 'rm -rf %{buildroot} > "/dev/null" 2>&1'], True),
+            (['%clean', "rm -rf '$RPM_BUILD_ROOT/x'"], False),
+            (['%clean', 'rm\t-rf\t%{buildroot}'], True),
+            (['%clean', '%{?buildroot:true}'], True),
+            (['%clean', '%{?buildroot:rm -rf /}'], False),
+            (['%clean', '%{?buildroot:rm -rf %{buildroot}; rm -rf /}'], False),
+            (['%clean', 'rm -rf "%{buildroot}\\"x" # tidy \\', 'rm -f x.lang'], False),
+            (['%clean', 'rm -rf %{buildroot}; rm -rf / # tidy \\', 'rm -f x.lang'], False),
+            # an escape or quote boundary inside the operand spelling
+            # reconstructs it from pieces nothing expands that way
+            (['%clean', 'rm -rf $\\RPM_BUILD_ROOT'], False),
+            (['%clean', "rm -rf $'RPM_BUILD_ROOT'"], False),
+            (['%clean', 'rm -rf "$RPM"_BUILD_ROOT'], False),
+            (['%clean', "rm -rf %{build'root'}"], False),
+            (['%clean', 'rm -rf %\\{buildroot}'], False),
+            # a backslash before trailing whitespace escapes that
+            # whitespace; only a backslash at end of line continues
+            (['%clean', 'rm -rf %{buildroot}\\ ', ''], False),
+            (['%clean', 'rm -rf %{buildroot}\\ ', ' # tidy'], False),
+            (['%clean', '%{?buildroot:}'], True),
+            (['%clean', 'rm -rf %{buildroot} && rm -rf / # tidy \\', 'rm -f x.lang'], False),
+            # a continuation inside single quotes or a macro spelling
+            # is literal content, not a join
+            (['%clean', "rm -rf '%{buildroot}\\", "'"], False),
+            (['%clean', 'rm -rf %{build\\', 'root}'], False),
+            (['%clean', 'rm -rf %build\\', 'root'], False),
+            (['%clean', 'rm -rf $RPM_BUILD_\\', 'ROOT'], True),
+            (['%clean', 'rm -rf %{buildroot}&&true'], True),
+            (['%clean', 'rm -rf %{buildroot}||true'], True),
+            (['%clean', '%\\{__rm} -rf %{buildroot}'], False),
+            (['%clean', 'rm -rf %{buildroot}\\#foo \\', '    %{buildroot}'], False),
+            (['%clean', 'rm -rf %\\', 'buildroot'], False),
+            (['%clean', 'rm -rf %\\', '{buildroot}'], False),
         ]:
             section.lines = lines
             assert section._body_is_superfluous() is expected, lines

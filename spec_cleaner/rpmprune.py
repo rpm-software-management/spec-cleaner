@@ -23,33 +23,165 @@ _BUILDROOT_OPERANDS = frozenset(
     }
 )
 _RM_COMMANDS = frozenset({'rm', '%__rm', '%{__rm}', '/bin/rm'})
-_COMMAND_SEPARATORS = re.compile(r';|&&|\|\|')
+
+# one shell word: its value with quotes removed, whether any part was
+# quoted or escaped, whether a $ was literal (single-quoted or
+# escaped), and its raw spelling
+_Word = tuple[str, bool, bool, str]
+
+
+def _split_shell(line: str) -> list[list[_Word]] | None:
+    """
+    Split a shell line into commands of words, quote-aware.
+
+    Whitespace, comment markers and command separators count only
+    outside quotes: "%{buildroot} #" is one operand naming a path
+    with a space and a hash, not the buildroot plus a comment, and
+    splitting it blind would drop real cleanup work. A comment
+    starts only at the start of a word. Returns None on an
+    unbalanced quote, which the caller treats as work it cannot
+    judge rather than guessing.
+    """
+    commands: list[list[_Word]] = []
+    words: list[_Word] = []
+    value: list[str] = []
+    raw: list[str] = []
+    started = False
+    quoted = False
+    literal_dollar = False
+    quote = ''
+    index = 0
+
+    def end_word() -> None:
+        nonlocal started, quoted, literal_dollar
+        if started:
+            words.append((''.join(value), quoted, literal_dollar, ''.join(raw)))
+            value.clear()
+        raw.clear()
+        started = quoted = literal_dollar = False
+
+    def end_command() -> None:
+        end_word()
+        if words:
+            commands.append(list(words))
+            words.clear()
+
+    while index < len(line):
+        char = line[index]
+        index += 1
+        if quote or char not in ' \t;&|':
+            raw.append(char)
+        if quote == "'":
+            if char == "'":
+                quote = ''
+            else:
+                value.append(char)
+                literal_dollar = literal_dollar or char == '$'
+            continue
+        if quote == '"':
+            if char == '"':
+                quote = ''
+            elif char == '\\' and index < len(line) and line[index] in '$`"\\':
+                literal_dollar = literal_dollar or line[index] == '$'
+                raw.append(line[index])
+                value.append(line[index])
+                index += 1
+            else:
+                value.append(char)
+            continue
+        if char in '\'"':
+            quote = char
+            started = quoted = True
+        elif char == '\\' and index < len(line):
+            # an escaped character is literal word content, so an
+            # escaped space or hash neither splits nor comments
+            literal_dollar = literal_dollar or line[index] == '$'
+            raw.append(line[index])
+            value.append(line[index])
+            index += 1
+            started = quoted = True
+        elif char in ' \t':
+            end_word()
+        elif char == '#' and not started:
+            break
+        elif char == ';' or line[index - 1 : index + 1] in ('&&', '||'):
+            if char != ';':
+                index += 1
+            end_command()
+        else:
+            value.append(char)
+            started = True
+    if quote:
+        return None
+    end_command()
+    return commands
+
+
+def _has_unquoted_comment(line: str) -> bool:
+    """Whether a comment starts on the line, outside any quotes."""
+    quote = ''
+    started = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        index += 1
+        if quote:
+            if char == quote:
+                quote = ''
+            elif quote == '"' and char == '\\':
+                index += 1
+        elif char in '\'"':
+            quote = char
+            started = True
+        elif char == '\\':
+            index += 1
+            started = True
+        elif char in ' \t':
+            started = False
+        elif char == '#' and not started:
+            return True
+        elif char == ';' or line[index - 1 : index + 1] in ('&&', '||'):
+            if char != ';':
+                index += 1
+            started = False
+        else:
+            started = True
+    return False
 
 
 def _command_is_buildroot_removal(command: str) -> bool:
     """Whether one %clean command only removes the buildroot."""
     command = command.strip()
-    if command in ('', ':', 'true'):
-        return True
     # %{?buildroot:<command>} runs the command only when the
     # buildroot macro is set; judge the command inside
     if command.startswith('%{?buildroot:') and command.endswith('}'):
         command = command[len('%{?buildroot:') : -1].strip()
-    tokens = command.split()
-    if not tokens or tokens[0] not in _RM_COMMANDS:
+    if command in ('', ':', 'true'):
+        return True
+    split = _split_shell(command)
+    if split is None or len(split) != 1:
+        return False
+    return _words_are_buildroot_removal(split[0])
+
+
+def _words_are_buildroot_removal(tokens: list[_Word]) -> bool:
+    """Whether one tokenised %clean command only removes the buildroot."""
+    if len(tokens) == 1 and tokens[0][0] in (':', 'true'):
+        return True
+    if not tokens or tokens[0][0] not in _RM_COMMANDS:
+        return False
+    # a macro command spelling must be contiguous too, like an operand
+    if tokens[0][0].startswith('%') and tokens[0][3] not in (
+        tokens[0][0],
+        f'"{tokens[0][0]}"',
+        f"'{tokens[0][0]}'",
+    ):
         return False
     operands_only = False
     index = 1
     while index < len(tokens):
-        raw = tokens[index]
+        token, quoted, literal_dollar, raw = tokens[index]
         index += 1
-        # a comment marker counts only unquoted: "#foo" is an operand
-        # file named #foo, and stripping its quotes first would turn
-        # real cleanup work into a comment and drop the section
-        if raw.startswith('#'):
-            break
-        token = raw.strip('"\'')
-        quoted = token != raw
         if not operands_only and token == '--':
             operands_only = True
             continue
@@ -65,16 +197,57 @@ def _command_is_buildroot_removal(command: str) -> bool:
         if not quoted and re.fullmatch(r'\d*>>?(/dev/null|&\d+)', token):
             continue
         if not quoted and token in ('>', '>>', '1>', '2>'):
-            if index < len(tokens) and tokens[index].strip('"\'') == '/dev/null':
+            if index < len(tokens) and tokens[index][0] == '/dev/null':
                 index += 1
                 continue
             return False
-        # single quotes stop the shell expanding $RPM_BUILD_ROOT, so
+        # single quotes or an escape stop the shell expanding $RPM_BUILD_ROOT, so
         # that operand is a literal file; a quoted %{buildroot} still
         # expands, RPM macros expand before the shell sees the line
-        if token not in _BUILDROOT_OPERANDS or (raw.startswith("'") and token.startswith('$')):
+        # the spelling must be contiguous: an escape or quote boundary
+        # inside $RPM_BUILD_ROOT or %{buildroot} reconstructs the
+        # operand from pieces the shell and RPM do not expand that
+        # way, so $\RPM_BUILD_ROOT and %{build'root'} are literal
+        # files. Whole-word quoting is the one exception.
+        if (
+            token not in _BUILDROOT_OPERANDS
+            or literal_dollar
+            or raw not in (token, f'"{token}"', f"'{token}'")
+        ):
             return False
     return True
+
+
+def _continuation_is_literal(text: str) -> bool:
+    """
+    Whether a trailing backslash is literal, not a continuation.
+
+    Inside single quotes the shell keeps backslash-newline as word
+    content, and inside a %macro spelling RPM does not expand across
+    it; joining either reconstructs an operand nothing expands that
+    way. A $VAR spelling split by a continuation is fine: the shell
+    removes the continuation before expanding it.
+    """
+    quote = ''
+    index = 0
+    while index < len(text):
+        char = text[index]
+        index += 1
+        if quote:
+            if char == quote:
+                quote = ''
+            elif quote == '"' and char == '\\':
+                index += 1
+        elif char in '\'"':
+            quote = char
+        elif char == '\\':
+            index += 1
+    if quote == "'":
+        return True
+    macro = text.rfind('%{')
+    if macro != -1 and '}' not in text[macro:]:
+        return True
+    return text.endswith('%') or bool(re.search(r'%[A-Za-z_][A-Za-z0-9_]*$', text))
 
 
 class RpmClean(Section):
@@ -120,14 +293,17 @@ class RpmClean(Section):
             # a trailing backslash on a comment or conditional directive
             # does not continue it onto the next line; a comment starts
             # after any whitespace, a tab included
-            if trimmed.endswith('\\') and not (
-                trimmed.startswith('#')
-                or re.search(r'\s#', trimmed)
-                or self.reg.re_if.match(trimmed)
-                or self.reg.re_else_elif.match(trimmed)
-                or self.reg.re_endif.match(trimmed)
+            if (
+                line.endswith('\\')
+                and not _continuation_is_literal(current + line[:-1])
+                and not (
+                    _has_unquoted_comment(trimmed)
+                    or self.reg.re_if.match(trimmed)
+                    or self.reg.re_else_elif.match(trimmed)
+                    or self.reg.re_endif.match(trimmed)
+                )
             ):
-                current += line.rstrip()[:-1]
+                current += line[:-1]
             else:
                 logical.append((current + line).strip())
                 current = ''
@@ -144,10 +320,14 @@ class RpmClean(Section):
                 or self.reg.re_endif.match(line)
             ):
                 continue
-            if not all(
-                _command_is_buildroot_removal(command)
-                for command in _COMMAND_SEPARATORS.split(line)
-            ):
+            # separators inside quotes are operand content, not
+            # command boundaries; an unbalanced quote is work
+            if line.startswith('%{?buildroot:') and line.endswith('}'):
+                if not _command_is_buildroot_removal(line):
+                    return False
+                continue
+            split = _split_shell(line)
+            if split is None or not all(_words_are_buildroot_removal(command) for command in split):
                 return False
         return True
 
